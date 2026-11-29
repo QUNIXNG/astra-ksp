@@ -1,0 +1,57 @@
+name: tests
+
+# No game, no kRPC server, no HTTP bridge: everything below runs offline on a plain Windows runner.
+# The game-facing route tests need KSP and stay out of CI; docs/BRIDGE_API.md says which ones and how
+# to run them live. What must not be skipped here is the contract with kRPC (tests/test_krpc_contract.py)
+# and the bridge's transport layer (csharp/KspAutomationBridge/Tests/test_bridge_host.py), because a
+# green run that skipped them is exactly how a kRPC upgrade broke the client before.
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: tests-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  python:
+    name: python ${{ matrix.python }}
+    runs-on: windows-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        python: ["3.11", "3.13"]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python }}
+          cache: pip
+      - name: install
+        run: python -m pip install -e ".[dev]"
+      - name: lint
+        run: python -m ruff check src/ tests/
+      - name: tests
+        # both offline suites: tests/ and, through its pytest wrapper, the bridge's C# transport host
+        run: python -m pytest tests/ csharp/KspAutomationBridge/Tests/ -q
+      - name: the kRPC contract must run, not skip
+        shell: pwsh
+        run: |
+          $out = python -m pytest tests/test_krpc_contract.py -q 2>&1 | Out-String
+          Write-Output $out
+          if ($out -match '\bskipped\b') {
+            throw "tests/test_krpc_contract.py skipped: krpc stopped shipping krpc/ksp/, so a kRPC upgrade would go unchecked"
+          }
+      - name: the bridge transport suite must run, not skip
+        shell: pwsh
+        run: |
+          $out = python -m pytest csharp/KspAutomationBridge/Tests/ -q 2>&1 | Out-String
+          Write-Output $out
+          if ($out -match '\bskipped\b') {
+            throw "the bridge transport suite skipped: the runner has no .NET Framework csc.exe, so the C# code went untested"
+          }
