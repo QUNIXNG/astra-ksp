@@ -39,6 +39,12 @@ instead of running: the kRPC contract (`tests/test_krpc_contract.py`, 8 tests, w
 
 ### Fixed and improved
 
+- **The `media` extra now names `numpy`.** `scripts/showcase/make_video.py` imports both
+  `imageio_ffmpeg` and `numpy`, but the extra only declared the first, so `pip install -e ".[media]"`
+  on a clean machine produced an `ImportError` the moment anything imported the file. The caption
+  tests that load it now skip with the reason when a dependency is absent instead of interrupting
+  collection, which is what a dev-only environment gets.
+
 - **The pause path no longer tries the bridge when the bridge is down.** The ordering guard compared
   bound methods with `is` (`attempt is self._pause_via_bridge`), and every attribute access builds a
   new bound method, so the check was always false: with the bridge unreachable, every pause still
