@@ -14,6 +14,8 @@ from astra.errors import AstraError
 from astra.physics import orbits
 from astra.physics.orbits import KeplerOrbit, vadd, vcross, vdot, vnorm, vscale, vsub, vunit
 from astra.tools import compute
+from astra.tools.slide_rule import bodies as compute_bodies
+from astra.tools.slide_rule import planning as compute_planning
 
 # Body records exactly as compute._read_body stores them (read from KSP 1.12.5, profiles thinned).
 BODIES = {'Sun': {'name': 'Sun',
@@ -154,9 +156,9 @@ def offline(tmp_path, monkeypatch):
     """No game: the tools must fall back to the cache written here."""
     cache = tmp_path / "bodies.json"
     cache.write_text(json.dumps({"format": 1, "bodies": BODIES}), encoding="utf-8")
-    monkeypatch.setattr(compute, "_live_link", lambda: None)
-    monkeypatch.setattr(compute, "_cache_file", lambda: cache)
-    monkeypatch.setattr(compute, "_terrain_file", lambda: tmp_path / "terrain.json")
+    monkeypatch.setattr(compute_bodies, "_live_link", lambda: None)
+    monkeypatch.setattr(compute_bodies, "_cache_file", lambda: cache)
+    monkeypatch.setattr(compute_bodies, "_terrain_file", lambda: tmp_path / "terrain.json")
     return cache
 
 
@@ -333,8 +335,8 @@ def test_transfer_window_offline(offline):
 
 
 def test_no_cache_and_no_game_is_explained(tmp_path, monkeypatch):
-    monkeypatch.setattr(compute, "_live_link", lambda: None)
-    monkeypatch.setattr(compute, "_cache_file", lambda: tmp_path / "missing.json")
+    monkeypatch.setattr(compute_bodies, "_live_link", lambda: None)
+    monkeypatch.setattr(compute_bodies, "_cache_file", lambda: tmp_path / "missing.json")
     with pytest.raises(AstraError, match="no body constants"):
         call("compute_orbit", body="Kerbin", periapsis_alt_m=80_000, apoapsis_alt_m=80_000)
 
@@ -539,7 +541,7 @@ def make_game(monkeypatch, craft_body="Kerbin", **kep):
     body = bodies[craft_body]
     vessel = FakeVessel(body, KeplerOrbit(body.gravitational_parameter, **kep))
     game = FakeKSP(bodies, vessel)
-    monkeypatch.setattr(compute, "ksp", lambda: game)
+    monkeypatch.setattr(compute_bodies, "ksp", lambda: game)
     return game
 
 
@@ -678,7 +680,7 @@ def test_terrain_region_caches_the_body_maximum(offline, monkeypatch):
     game = make_game(monkeypatch, a=R_K + 100_000, e=0.0)
     kerbin = game.sc.bodies["Kerbin"]
     kerbin.terrain = lambda lat, lon: 6000 * math.exp(-((lat - 10) ** 2 + (lon - 40) ** 2) / 50)
-    monkeypatch.setattr(compute, "_live_link", lambda: game)
+    monkeypatch.setattr(compute_bodies, "_live_link", lambda: game)
     out = call("compute_terrain", mode="region", body="Kerbin", step_deg=1.0)
     assert out["max_terrain_m"] == pytest.approx(6000, rel=1e-6)
     assert (out["max_at"]["lat_deg"], out["max_at"]["lon_deg"]) == (10, 40)
@@ -688,7 +690,7 @@ def test_terrain_region_caches_the_body_maximum(offline, monkeypatch):
     # a coarser scan that finds a lower peak must not overwrite the better (higher) lower bound
     coarse = call("compute_terrain", mode="region", body="Kerbin", step_deg=7.0)
     assert coarse["max_terrain_m"] < 6000 and coarse["body_max_terrain"]["updated_cache"] is False
-    monkeypatch.setattr(compute, "_live_link", lambda: None)
+    monkeypatch.setattr(compute_bodies, "_live_link", lambda: None)
     cached = call("compute_terrain", mode="region", body="kerbin")
     assert cached["max_terrain_m"] == pytest.approx(6000) and cached["source"].startswith("cache")
     warn = call("compute_orbit", body="Kerbin", periapsis_alt_m=5000, apoapsis_alt_m=90_000)
@@ -814,7 +816,7 @@ def test_planning_reports_a_node_it_could_not_remove(offline, monkeypatch):
 
     def boom(*_a, **_k):
         raise AstraError("prediction exploded", "retry")
-    monkeypatch.setattr(compute, "_patches", boom)
+    monkeypatch.setattr(compute_planning, "_patches", boom)
     with pytest.raises(AstraError) as info:  # the original failure is kept, the leftover node added
         call("compute_maneuver", kind="circularize", at="apoapsis")
     assert "prediction exploded" in info.value.message and "could not be removed" in info.value.message
@@ -823,7 +825,7 @@ def test_planning_reports_a_node_it_could_not_remove(offline, monkeypatch):
 def test_terrain_region_rejects_a_zero_step(offline, monkeypatch):
     from pydantic import ValidationError
     game = make_game(monkeypatch, a=R_K + 100_000, e=0.0)
-    monkeypatch.setattr(compute, "_live_link", lambda: game)
+    monkeypatch.setattr(compute_bodies, "_live_link", lambda: game)
     for step in (0.0, -1.0):  # ZeroDivisionError / a -inf "maximum" written to the shared cache
         with pytest.raises(ValidationError):
             call("compute_terrain", mode="region", body="Kerbin", step_deg=step)
@@ -850,7 +852,7 @@ def _live_moon_game(monkeypatch):
     game.sc.active_vessel = game.sc.vessels[0]
     for b in game.sc.bodies.values():
         b.now = lambda: game.sc.ut
-    monkeypatch.setattr(compute, "_live_link", lambda: game)
+    monkeypatch.setattr(compute_bodies, "_live_link", lambda: game)
     return game
 
 
@@ -901,10 +903,10 @@ def test_live_link_asks_try_conn_and_never_probes_the_port(monkeypatch):
             self.calls.append(timeout)
             return self.conn_obj
     down = Link(None)
-    monkeypatch.setattr(compute, "ksp", lambda: down)
+    monkeypatch.setattr(compute_bodies, "ksp", lambda: down)
     assert compute._live_link() is None and down.calls == [0.5]
     up = Link(object())
-    monkeypatch.setattr(compute, "ksp", lambda: up)
+    monkeypatch.setattr(compute_bodies, "ksp", lambda: up)
     assert compute._live_link() is up
 
 
@@ -937,7 +939,7 @@ def test_a_stuck_prediction_is_an_error_not_a_wrong_answer(offline, monkeypatch)
     a = R_K + 140_000
     game = make_game(monkeypatch, a=a, e=60_000 / a, mean_anomaly_at_epoch=0.5, epoch=1000.0)
     monkeypatch.setattr(FakeNode, "SOLVER", "never")
-    monkeypatch.setattr(compute._Trial, "REFRESH_S", 0.1)
+    monkeypatch.setattr(compute_planning._Trial, "REFRESH_S", 0.1)
     with pytest.raises(AstraError, match="did not match"):
         call("compute_maneuver", kind="set_apsis", at="periapsis", target_alt_m=500_000)
     assert_clean(game)
@@ -1125,7 +1127,7 @@ def test_a_trial_node_killed_by_ksp_is_recreated_and_the_search_continues(monkey
                 return node
 
     Vessel.control.nodes = []
-    monkeypatch.setattr(C._Trial, "_confirm", lambda *a, **k: None)
+    monkeypatch.setattr(compute_planning._Trial, "_confirm", lambda *a, **k: None)
     trial = C._Trial(None, Vessel(), None, 1e9)
     trial.set(100.0, 10.0, 0.0, 0.0)
     trial.set(100.0, 20.0, 0.0, 0.0)  # raises inside the setter: re-created with the wanted values
