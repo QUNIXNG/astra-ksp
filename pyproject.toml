@@ -18,7 +18,7 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
-media = ["imageio-ffmpeg>=0.5"]
+media = ["imageio-ffmpeg>=0.5", "numpy>=1.24"]
 dev = ["pytest>=8.0", "ruff>=0.17"]
 
 [project.scripts]
