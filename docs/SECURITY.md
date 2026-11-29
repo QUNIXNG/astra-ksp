@@ -56,6 +56,17 @@ own control traffic to another machine.
   permission list. Long-running reflexes can be cancelled from outside by creating the stop file
   (`ASTRA_STOP_FILE`, default `.cache/STOP`), which is how a human takes the controls back without
   killing the process.
+- **There is no operating-system sandbox.** The plugin is a KSP add-on and the client is a Python
+  process, so both run with your user's rights: file access, network access and the ability to read
+  the token are the same rights your own shell has. An `astra serve --http` daemon is a local socket
+  with no auth, and the token file has no ACL — anything running as you is inside the boundary. Run it
+  as a user that has nothing else worth protecting if that matters to you.
+- **The game's save files are not protected objects.** `game_load`, switching vessels and leaving the
+  flight scene call `GamePersistence.SaveGame(..., SaveMode.OVERWRITE)` on `persistent.sfs`; reverting
+  or loading past a point loses everything after it — exactly like the stock load dialog. `game_load_save`
+  says so in its reply (`persistent_save_overwritten: true`). When this flies unattended, give it a
+  save of its own and keep a copy of anything you cannot lose; checkpoints roll back, they do not
+  restore progress written after the point you reload.
 
 ## Rotating or disabling
 

@@ -42,6 +42,7 @@ class FakeBridge:
     def __init__(self, state: dict, reachable: bool = True, takes: bool = True):
         self.state, self.reachable, self.takes = state, reachable, takes
         self.posts = []
+        self.attempts = 0  # every POST that reached this object, reachable or not
 
     def up(self) -> bool:
         return self.reachable
@@ -52,6 +53,7 @@ class FakeBridge:
         return {"paused": bool(self.state["paused"])}
 
     def post(self, path, payload, timeout=10.0):
+        self.attempts += 1
         if not self.reachable:
             raise BridgeError("down")
         self.posts.append(dict(payload))
@@ -105,3 +107,14 @@ def test_already_in_the_asked_state_costs_nothing():
     k = make_ksp(paused=False, krpc_raises=True)
     k.set_paused(False)
     assert k.bridge.posts == [] and k.conn.krpc.sets == []
+
+
+def test_a_bridge_that_is_down_is_never_asked():
+    """The ordering guard has to skip the bridge rather than try it and recover: the check used to be
+    ``attempt is self._pause_via_bridge``, and every attribute access builds a new bound method, so it
+    was always False and the bridge was POSTed anyway (up to its 10 s timeout)."""
+    k = make_ksp(paused=False, bridge_reachable=False)
+    k.set_paused(True, style="silent")  # silent prefers the bridge, which is down
+    assert k.paused is True  # kRPC did it instead
+    assert k.bridge.attempts == 0
+    assert k.conn.krpc.sets == [True]

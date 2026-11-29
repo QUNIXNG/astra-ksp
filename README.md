@@ -39,8 +39,7 @@ ASTRA 换了条路：把正在运行的 KSP 变成 **77 个 MCP 工具**，交�
 - **飞行**：机动默认交给 MechJeb——`mj_maneuver` 一次调用就规划并飞完一个轨道变更，上升走
   `mj_ascent`；`compute_*` 只做估算与交叉核对，`fly_burn` 留给需要死盯单个节点的场合，
   `fly_until` 飞自己写的程序。
-- **动力着陆**：`fly_descent` 数值积分预测自杀燃烧，检查前方地形，消除横向漂移，末段
-  悬停后触地，落地后留下 SAS 保持姿态。
+- **动力着陆**：`fly_descent` 数值积分预测自杀燃烧，扫描前方地形（等距取样 + 强制中点 + 只对落差大或本已高起的那几段二分加密，每次扫描有采样上限），消除横向漂移，末段悬停后触地，落地后留下 SAS 保持姿态。
 - **出舱探索**：管理乘组与座位，控制喷气背包跳跃、行走、插旗、返回座舱；通过 Harmony
   补丁驱动原版 EVA。
 - **验证与留痕**：燃烧回报实际施加的 Δv，发射回报实际乘员；每次调用写入 `log.jsonl`，
@@ -67,6 +66,11 @@ ASTRA 换了条路：把正在运行的 KSP 变成 **77 个 MCP 工具**，交�
 - **kRPC 0.8.0**、**MechJeb2**、**ModuleManager**、**Harmony**（`GameData/000_Harmony`）
 - Python 3.11+
 - 一个支持 MCP 的模型客户端，模型由客户端决定
+
+这是一套**绑死在 KSP 1.12.5 上的飞控系统**，不是可移植的通用 Agent 平台：遥测、控制、部件库、
+EVA、存读档全部经由 kRPC、Harmony 补丁和本仓库的 C# 插件落到游戏进程里，机动规划与执行依赖
+MechJeb2，桥接插件要用本机 .NET Framework 的 `csc.exe` 现场编译。换游戏版本或换掉其中任何一个
+前置件，都得跟着改代码——`tests/test_krpc_contract.py` 就是为拦住这类破坏性升级而存在的。
 
 **下载版（不用 git）**：从 [Releases](https://github.com/QUNIXNG/astra-ksp/releases/latest) 取
 `astra-ksp-<版本>-win64.zip`，解压，进入该目录运行一条命令——它建 venv、装依赖、编译并装好插件：

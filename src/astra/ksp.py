@@ -212,11 +212,12 @@ class KSP:
         # The two paths fail in opposite states: kRPC's setter is PauseMenu.Close(), which throws
         # NullReferenceException when the game is paused *without* a menu (a bridge pause), and the bridge's
         # FlightDriver.SetPause(false) does not clear a pause that a menu owns. Try the preferred one, then the
-        # other, instead of reporting a failed resume as "still paused".
-        attempts = [self._pause_via_krpc, self._pause_via_bridge] if style == "menu" \
-            else [self._pause_via_bridge, self._pause_via_krpc]
-        for attempt in attempts:
-            if attempt is self._pause_via_bridge and not bridge_ok:
+        # other, instead of reporting a failed resume as "still paused". Each entry carries the condition it
+        # needs: a bound method cannot be recognised with `is` (every attribute access makes a new object).
+        preferred = [(self._pause_via_krpc, True), (self._pause_via_bridge, bridge_ok)] if style == "menu" \
+            else [(self._pause_via_bridge, bridge_ok), (self._pause_via_krpc, True)]
+        for attempt, usable in preferred:
+            if not usable:
                 continue
             if attempt(bool(value)):
                 return

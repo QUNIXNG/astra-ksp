@@ -184,7 +184,10 @@ extra, optional ones during review) are in the generated `docs/TOOLS.md` (`astra
 - `fly_descent(touchdown_mps, terminal_alt_m, throttle_reserve, touchdown_drift_mps, terminal_rate,
   max_tilt_deg, tilt_gain_deg_per_mps, sink_gain, legs_alt_m, max_game_s)` — powered landing reflex:
   a suicide-burn predictor (the lowest retrograde throttle that still stops the vessel at
-  `terminal_alt_m` over a terrain floor sampled ahead along the track, peaks remembered; height-first
+  `terminal_alt_m` over a terrain floor sampled ahead along the track — evenly spaced samples, a
+  mandatory midpoint in every gap (a ridge thin enough to hide between two samples produces no height
+  difference at all, so differences alone cannot be the trigger), then a bounded bisection of the
+  half-gaps that drop or that already sit high above the low ground, peaks remembered; height-first
   braking when retrograde cannot hold that gate), then a terminal sink and drift law with a hover
   until the drift is below `touchdown_drift_mps`. Braking thrust is held back until the vessel points
   near the braking direction. The tuning gains are arguments; the hover, hold and flare heights,

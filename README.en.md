@@ -36,8 +36,10 @@ altitudes, burn times, staging, landing sites and margins one decision at a time
 - **Fly.** MechJeb flies by default: `mj_maneuver` plans and flies an orbit change in one call,
   `mj_ascent` launches. `compute_*` estimates and cross-checks, `fly_burn` is for when one exact node
   matters, and `fly_until` flies a program the AI wrote itself.
-- **Land.** `fly_descent` predicts a suicide burn by numerical integration, checks the terrain
-  ahead, cancels horizontal drift, hovers, and leaves SAS holding the settled lander.
+- **Land.** `fly_descent` predicts a suicide burn by numerical integration, samples the terrain
+  ahead (evenly spaced, a mandatory midpoint in every gap, then a bounded bisection of the stretches
+  that drop or already sit high), cancels horizontal drift, hovers, and leaves SAS holding the
+  settled lander.
 - **Explore.** Control rosters and seats, EVA, jetpack hops, walking, flags and return to the
   capsule through a Harmony patch on the stock EVA controls.
 - **Verify and record.** Burns report the Δv actually applied; launches report who is aboard;
@@ -57,6 +59,13 @@ Requires:
 - **kRPC 0.8.0**, **MechJeb2**, **ModuleManager**, and **Harmony** (`GameData/000_Harmony`)
 - Python 3.11+
 - An MCP-capable model client, which decides the model.
+
+This is a **flight system bolted to KSP 1.12.5**, not a portable agent platform: telemetry, control,
+the part catalog, EVA and save/load all reach the game process through kRPC, Harmony patches and the
+C# plugin in this repository, orbit changes go through MechJeb2, and the plugin is compiled on the
+spot with the local .NET Framework `csc.exe`. Change the game version or drop any one of those
+prerequisites and the code has to follow — `tests/test_krpc_contract.py` exists to catch exactly
+that kind of breaking upgrade.
 
 ASTRA finds KSP through Steam's `libraryfolders.vdf` and a running `KSP_x64.exe`. Set
 `ASTRA_KSP_DIR` to override discovery.

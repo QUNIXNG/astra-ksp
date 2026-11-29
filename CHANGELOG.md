@@ -4,6 +4,53 @@ Newest first. Each release groups its entries under **Added**, **Breaking change
 **Fixed and improved** — scan the second one before upgrading, since it lists what an existing
 setup or a written prompt would have to change.
 
+## 2.4.0 — 2026-11-29
+
+No tool changes: 77 tools in 9 groups before and after, and the bridge is untouched at 2.2.0 (no dll
+to rebuild, no game restart). This release is about the two things a green test run could not tell you
+last time: the descent was blind between its terrain samples, and the tests themselves never ran where
+they would have caught a kRPC upgrade.
+
+### Added
+
+- **`.github/workflows/tests.yml` — the offline suites run on a Windows runner now.** Python 3.11 and
+  3.13, `ruff`, then both suites (692 tests). Two extra steps fail the job when a suite *skips*
+instead of running: the kRPC contract (`tests/test_krpc_contract.py`, 8 tests, which pins the shapes
+  `stage_at`, `ap.engaged`, `next_closest_approach` and `Part.tag` have to keep) and the bridge's
+  transport layer (`csharp/KspAutomationBridge/Tests/`, 114 tests, compiled with the in-box .NET
+  Framework `csc.exe`). The 2.2.0 client broke against kRPC 0.8.0 while 532 tests were green, and
+  both of the failures were of the kind those two suites exist to catch.
+
+- **The ground-track sweep under a landing refines itself, and stops.** Even samples miss a ridge
+  narrower than the gap between them, and the gap grows with the stopping distance: 20 m at 30 m/s but
+  ~740 m at 300 m/s. Measured with a 120 m ridge at 300 m/s, the old even sweep saw 5 m of it (a 96%
+  miss). Height differences alone could not be the trigger either — a ridge thin enough to hide between
+  two samples produces no difference at all — so every gap gets a mandatory midpoint, and then only
+  the half-gaps that drop or that already sit high above the low ground are bisected
+  (`REFINE_STEP_M`, `REFINE_ROUNDS`, capped at `REFINE_MAX_EXTRA` samples, since each sample is a kRPC
+  call made once a second). What still hides — a ridge a quarter-gap wide, in the worst spot — is
+  documented in `tests/test_descent_track.py` and covered by the terminal phase, which flies the last
+  metres on its own altitude reading.
+
+- **`docs/SECURITY.md` states the two boundaries it used to leave to inference**: there is no
+  operating-system sandbox (the token file has no ACL, anything running as your user is inside the
+  boundary), and the game's save files are not protected objects (`persistent.sfs` is overwritten by
+  `game_load`, by switching vessels and by leaving the flight scene).
+
+### Fixed and improved
+
+- **The pause path no longer tries the bridge when the bridge is down.** The ordering guard compared
+  bound methods with `is` (`attempt is self._pause_via_bridge`), and every attribute access builds a
+  new bound method, so the check was always false: with the bridge unreachable, every pause still
+  POSTed to it and waited out the connection (milliseconds for a closed port, 10 s for a hung one)
+  before falling back to kRPC. The attempts are now explicit `(method, condition)` pairs, with a
+  regression test (`tests/test_ksp_pause.py::test_a_bridge_that_is_down_is_never_asked`).
+
+- **The README says what this is, not just what it needs.** A prerequisites list can read as a
+  shopping list for a portable tool; this one is a flight system bolted to KSP 1.12.5, kRPC 0.8.0`,
+  MechJeb2 and the local .NET Framework compiler, and the README now says so where the prerequisites
+  are, in both languages.
+
 ## 2.3.1 — 2026-11-29
 
 No tool changes: 77 tools in 9 groups before and after. This release is about the repository being

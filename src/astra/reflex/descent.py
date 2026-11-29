@@ -40,6 +40,9 @@ from astra.reflex.laws import AttitudeLaw, ThrottleLaw
 from astra.telemetry import vessel_box
 
 LOOKAHEAD_SAMPLES = 16
+REFINE_STEP_M = 20.0  # a stretch of ground track whose ends differ by this much gets bisected
+REFINE_ROUNDS = 2  # bisection depth below the mandatory midpoints (up to 4 more per coarse gap)
+REFINE_MAX_EXTRA = 32  # cap on extra samples per sweep: LOOKAHEAD_SAMPLES midpoints + 16 bisections
 PEAK_MEMORY = 64  # remembered terrain peaks ahead (the floor forgets a peak once it is passed)
 PREDICT_DT_S = 0.25
 PREDICT_MAX_S = 3600.0  # safety cap; hopeless integrations end on the height budget instead
@@ -84,6 +87,18 @@ def stop_prediction(speed: float, vs: float, hs: float, g: float, accel: float, 
     return math.inf, x, t
 
 
+def _track_point(pos: vec.Vec, horiz: vec.Vec, distance_m: float, ground_r: float, r: float,
+                 h: float) -> tuple[float, float]:
+    """(lat, lon) in degrees `distance_m` along the great circle from `pos` toward `horiz`.
+
+    `r` is |pos|, `h` is |horiz| and `ground_r` the radius the ground distance is measured on; they
+    are passed in so a sweep does not re-normalise the same vectors for every sample."""
+    theta = distance_m / ground_r if h > 1e-6 else 0.0
+    q = vec.add(vec.scale(pos, math.cos(theta)), vec.scale(horiz, r * math.sin(theta) / max(h, 1e-9)))
+    rq = vec.norm(q)
+    return (math.degrees(math.asin(max(-1.0, min(1.0, q[1] / rq)))), math.degrees(math.atan2(q[2], q[0])))
+
+
 def ground_track_points(pos: vec.Vec, horiz: vec.Vec, distance_m: float, n: int,
                         radius_m: float | None = None) -> list[tuple[float, float]]:
     """(lat, lon) in degrees of n+1 points from `pos` along the great circle toward the horizontal
@@ -93,12 +108,73 @@ def ground_track_points(pos: vec.Vec, horiz: vec.Vec, distance_m: float, n: int,
     r = vec.norm(pos)
     ground_r = radius_m if radius_m and math.isfinite(radius_m) else r
     h = vec.norm(horiz)
-    out = []
+    return [_track_point(pos, horiz, distance_m * i / n, ground_r, r, h) for i in range(n + 1)]
+
+
+def sample_ground_track(surface_height, pos: vec.Vec, horiz: vec.Vec, distance_m: float, n: int,
+                        radius_m: float | None) -> list[tuple[float, float, float, float]]:
+    """(distance m along the track, lat, lon, height m) for the ground under the path ahead.
+
+    Evenly spaced samples alone miss a ridge narrower than the gap between them, and the gap grows
+    with the stopping distance: 20 m at 30 m/s but ~740 m at 300 m/s, which is exactly where a
+    missed ridge turns into an impact. Height *differences* cannot be the only trigger: a ridge thin
+    enough to hide between two samples produces no difference at all, so the midpoints are taken
+    unconditionally, which halves the gap and lets the ridge show up at all. Only then does the
+    sweep bisect further, and only into the stretches that moved or that already sit on high ground
+    (REFINE_STEP_M against the lowest ground the sweep has seen): a symmetric peak between two
+    samples leaves both ends equally raised and no difference at all.
+
+    The cost is bounded by REFINE_MAX_EXTRA samples, because each one is a kRPC call made once a
+    second, and what this still cannot see (a ridge narrower than half the gap, in the worst place)
+    is why the terminal phase flies the last metres on its own altitude reading."""
+    r = vec.norm(pos)
+    ground_r = radius_m if radius_m and math.isfinite(radius_m) else r
+    h = vec.norm(horiz)
+    out: list[tuple[float, float, float, float]] = []
+    coarse: list[tuple[float, float]] = []
     for i in range(n + 1):
-        theta = distance_m * i / n / ground_r if h > 1e-6 else 0.0
-        q = vec.add(vec.scale(pos, math.cos(theta)), vec.scale(horiz, r * math.sin(theta) / max(h, 1e-9)))
-        rq = vec.norm(q)
-        out.append((math.degrees(math.asin(max(-1.0, min(1.0, q[1] / rq)))), math.degrees(math.atan2(q[2], q[0]))))
+        d = distance_m * i / n
+        lat, lon = _track_point(pos, horiz, d, ground_r, r, h)
+        z = surface_height(lat, lon)
+        out.append((d, lat, lon, z))
+        coarse.append((d, z))
+
+    def sample_at(d: float) -> float:
+        lat, lon = _track_point(pos, horiz, d, ground_r, r, h)
+        z = surface_height(lat, lon)
+        out.append((d, lat, lon, z))
+        return z
+
+    budget = REFINE_MAX_EXTRA
+    # 1. the midpoints, always: this is what gives a hidden ridge any signal at all
+    spans: list[tuple[float, float, float, float]] = []
+    for i in range(n):
+        (d0, z0), (d1, z1) = coarse[i], coarse[i + 1]
+        dm = 0.5 * (d0 + d1)
+        zm = sample_at(dm)
+        budget -= 1
+        spans.append((d0, z0, dm, zm))
+        spans.append((dm, zm, d1, z1))
+
+    # 2. then bisect the half-gaps that moved, or that sit on already-high ground: a symmetric peak
+    # between two samples leaves both ends equally raised and no difference at all, so the spread alone
+    # would never find it. The height reference is the lowest ground the sweep has seen.
+    def refine(d0: float, z0: float, d1: float, z1: float, depth: int) -> None:
+        nonlocal budget
+        if depth <= 0 or budget <= 0:
+            return
+        low = min(z for _, _, _, z in out)
+        if abs(z1 - z0) < REFINE_STEP_M and min(z0, z1) - low < REFINE_STEP_M:
+            return
+        dm = 0.5 * (d0 + d1)
+        zm = sample_at(dm)
+        budget -= 1
+        refine(d0, z0, dm, zm, depth - 1)
+        refine(dm, zm, d1, z1, depth - 1)
+
+    for span in spans:
+        refine(*span, REFINE_ROUNDS - 1)
+    out.sort(key=lambda s: s[0])
     return out
 
 
@@ -182,17 +258,17 @@ class DescentGuidance:
             horiz = vec.sub(vel, vec.scale(up, vec.dot(vel, up)))
             hs = vec.norm(horiz)
             ahead = 200.0 + 1.3 * max(self.stop_ahead_m, hs * hs / (2.0 * max(a_use, 0.1)))
-            points = ground_track_points(pos, horiz, ahead, LOOKAHEAD_SAMPLES, self.radius_m)
-            heights = [ctx.body.surface_height(lat, lon) for lat, lon in points]
-            i = max(range(len(heights)), key=heights.__getitem__)
-            self._peaks.append((_unit_of(*points[i]), heights[i]))
+            points = sample_ground_track(ctx.body.surface_height, pos, horiz, ahead,
+                                         LOOKAHEAD_SAMPLES, self.radius_m)
+            i = max(range(len(points)), key=lambda j: points[j][3])
+            self._peaks.append((_unit_of(points[i][1], points[i][2]), points[i][3]))
             if hs > 1e-3:
                 hhat = vec.scale(horiz, 1.0 / hs)
                 r = vec.norm(pos)
                 # forget a peak once passed, or once it lies far beyond any stop the lander can still make
                 self._peaks = [(u, z) for u, z in self._peaks if -20.0 <= vec.dot(u, hhat) * r <= 2.0 * ahead]
             self._peaks = self._peaks[-PEAK_MEMORY:]
-            self.floor = max(max(heights), max(z for _, z in self._peaks))
+            self.floor = max(max(p[3] for p in points), max(z for _, z in self._peaks))
             self.floor_ahead_m = ahead
         except Exception:  # noqa: BLE001 — keep the last floor
             pass
