@@ -14,6 +14,9 @@ _SHOWCASE = ROOT / "scripts" / "showcase" / "make_video.py"
 # not broken.
 if not _SHOWCASE.exists():
     pytest.skip(f"showcase tooling not shipped: {_SHOWCASE}", allow_module_level=True)
+# make_video.py imports imageio_ffmpeg at module level for the encode step; the captions under test do
+# not need it, so a dev environment with only the dev extra skips here instead of failing collection.
+pytest.importorskip("imageio_ffmpeg", reason="the media extra is not installed (`pip install -e '.[media]'`)")
 _SPEC = importlib.util.spec_from_file_location("showcase_make_video", _SHOWCASE)
 mv = importlib.util.module_from_spec(_SPEC)
 sys.modules[_SPEC.name] = mv  # dataclasses look the module up while it executes
