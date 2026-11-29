@@ -69,8 +69,8 @@ package. Check:
 - `docs/media`, `docs/history`, `docs/video` and `scripts/showcase` are listed as left out, not
   included — they are repository assets, not runtime ones;
 - no `__pycache__`, `*.egg-info`, `csharp/build` or `build/` in the package;
-- the printed zip size is in the same ballpark as the previous release (the 2.3.0 package is
-  ~0.7 MB zipped for ~2.3 MB of source).
+- the printed zip size is in the same ballpark as the previous release (the 2.3.1 package is
+  ~0.71 MB zipped for ~2.3 MB of source).
 
 ## 7. Smoke-test the package, not the working tree
 

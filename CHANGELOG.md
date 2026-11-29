@@ -4,7 +4,33 @@ Newest first. Each release groups its entries under **Added**, **Breaking change
 **Fixed and improved** — scan the second one before upgrading, since it lists what an existing
 setup or a written prompt would have to change.
 
-## Unreleased
+## 2.3.1 — 2026-11-29
+
+No tool changes: 77 tools in 9 groups before and after. This release is about the repository being
+releasable — one command to package it, one command to test it, and docs that fail the build when
+they drift from the registry. The bridge is unchanged.
+
+### Added
+
+- **`scripts/package_release.ps1` — the release archive is built by a script now.** The 2.3.0 zip
+  was assembled by hand, and it showed: it carried `docs/history`, the storyboard assets and the
+  Promo material. The script packs an explicit whitelist, prints what it left out and why, and
+  writes the `.sha256` next to the archive. Result: 156 files, 0.71 MB zipped, against 2.53 MB
+  before.
+
+- **`docs/RELEASE_CHECKLIST.md`** — version and bridge-version decisions, bilingual sync, the tool
+  reference, both test suites, the package, and a smoke test that runs the extracted copy rather
+  than the working tree. The last step is the one that was always skipped.
+
+- **`docs/SECURITY.md`** — what listens, on which interface, with which guard: the bridge's token,
+  its fail-closed behaviour when the token cannot be written, the loopback-only bind, the DNS
+  rebinding check on the `Host` header, and the client's refusal to talk to a non-local bridge. It
+  also lists what is deliberately *not* protected, so the boundary is a decision rather than an
+  omission.
+
+- **`tests/test_docs_contract.py`** — `knowledge/` may not call a tool that does not exist, and
+  `docs/TOOLS.md` must match the registry. Both are cheap and both would have caught the drift
+  below.
 
 ### Fixed and improved
 
@@ -12,8 +38,29 @@ setup or a written prompt would have to change.
   now a facade over `tools/slide_rule/` (bodies, basic, vehicle, planning, node_search, transfer,
   terrain); `craft/catalog.py` keeps the catalog API and delegates to `cfgparse`, `curves`,
   `enginemode` and `partinfo`; the bridge's `MechJebRoutes.cs` (67 KB) became `partial` files under
-  `MechJebOps.*.cs`. Still 77 tools in 9 groups — `docs/TOOLS.md` regenerates unchanged, and
-  the bridge contract tests pass against the split sources.
+  `MechJebOps.*.cs`. `docs/TOOLS.md` regenerates unchanged, and the bridge contract tests pass
+  against the split sources.
+
+- **The README undercounted the tools:** it said 74 in six places, while the registry has 77 —
+  2.3.0 added three and no one updated the number. Corrected in both languages, and the contract
+  test keeps it correct.
+
+- **One `pytest -q` now runs both suites.** Broken bridge tests sat outside `testpaths` and needed a
+  second command nobody typed: 569 tests on the default path, 683 with the bridge contract suite,
+  which compiles the plugin sources with `csc` and drives the real HTTP endpoints. The extracted
+  release runs the same 683.
+
+- **Six unreferenced images deleted from `docs/media` (978 KB).** `banner_zh.jpg`, `loop.png`,
+  `loop_zh.png`, `video.jpg`, `video_zh.jpg` and `mun_flag_2.jpg` were written by
+  `scripts/showcase/readme_art.py` and rendered nowhere — the current README uses one banner. The
+  source images they were derived from stay, so they can be regenerated. Remaining assets: 844 KB.
+
+- **README banners use absolute URLs**, so the images render where the README is mirrored outside
+  `github.com` instead of resolving against a path that does not exist there.
+
+- **The showcase caption test skips, instead of erroring, when `scripts/showcase` is absent.** That
+  directory is not in the release archive, so the in-package smoke run hit a collection error on a
+  file that could not have anything to check.
 
 ## 2.3.0 — 2026-11-28
 
