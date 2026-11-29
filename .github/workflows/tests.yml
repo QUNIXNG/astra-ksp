@@ -48,11 +48,13 @@ jobs:
           if ($out -match '\bskipped\b') {
             throw "tests/test_krpc_contract.py skipped: krpc stopped shipping krpc/ksp/, so a kRPC upgrade would go unchecked"
           }
-      - name: the bridge transport suite must run, not skip
+      - name: the bridge transport suite must compile, not skip
+        # Two of its tests skip by design wherever KSP, MechJeb2 or Harmony is absent, which is
+        # every clean runner; the one skip that means nothing was tested is a missing compiler.
         shell: pwsh
         run: |
-          $out = python -m pytest csharp/KspAutomationBridge/Tests/ -q 2>&1 | Out-String
+          $out = python -m pytest csharp/KspAutomationBridge/Tests/ -q -rs 2>&1 | Out-String
           Write-Output $out
-          if ($out -match '\bskipped\b') {
+          if ($out -match 'no \.NET Framework csc\.exe') {
             throw "the bridge transport suite skipped: the runner has no .NET Framework csc.exe, so the C# code went untested"
           }
