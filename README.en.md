@@ -1,24 +1,25 @@
 <div align="center">
 
-<img src="docs/media/banner.jpg" width="100%" alt="ASTRA, an AI flight crew for Kerbal Space Program">
+<img src="https://github.com/QUNIXNG/astra-ksp/raw/main/docs/media/banner.jpg" width="100%" alt="ASTRA, an AI flight crew for Kerbal Space Program">
 
 English | [简体中文](README.md)
 
 ### Give an AI a running game of Kerbal Space Program, and it flies the mission itself.
 
-74 MCP tools, one loop: observe → compute → decide → act → verify. The game pauses while the AI thinks.
+77 MCP tools, one loop: observe → compute → decide → act → verify. The game pauses while the AI thinks.
 
 [![KSP1](https://img.shields.io/badge/Kerbal%20Space%20Program-1.12.5-blue)](https://www.kerbalspaceprogram.com/)
 [![Python 3.11+](https://img.shields.io/badge/Python-3.11%2B-3776AB?logo=python&logoColor=white)](https://www.python.org/)
 [![MCP](https://img.shields.io/badge/interface-MCP-6f42c1)](https://modelcontextprotocol.io/)
 [![kRPC](https://img.shields.io/badge/telemetry-kRPC%200.8.0-1f8fff)](https://krpc.github.io/krpc/)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
+[![Release](https://img.shields.io/badge/release-source%20package%20(Python%20required)-orange)](#install)
 
 [Install](#install) · [Fly](#fly) · [How it works](#how-it-works) · [Safety](#safety-and-side-effects) · [Tools](docs/TOOLS.md) · [Lessons](knowledge/lessons.md)
 
 </div>
 
-ASTRA turns KSP 1 into 74 MCP tools: instruments, calculators, direct controls and short control
+ASTRA turns KSP 1 into 77 MCP tools: instruments, calculators, direct controls and short control
 reflexes. The AI uses them as astronaut and mission control — it reads the live part catalog,
 designs a rocket, launches it, plans and executes the transfer, lands, sends a kerbal out to plant
 a flag, and flies home.
@@ -67,6 +68,12 @@ that folder. It creates the venv, installs the dependencies, and builds plus ins
 ```powershell
 pwsh -NoProfile -File install.ps1
 ```
+
+That zip is a **source package**, not a drag-and-drop executable: `install.ps1` builds the venv and
+compiles the C# bridge with the local Python 3.11+ and .NET Framework `csc.exe`, so none of the
+requirements above go away. Marketing assets (`docs/media`) and the history file (`docs/history`)
+are deliberately left out to keep the download small — `tests/` is in, so `pytest` works right after
+installing. Those assets live in the repo; install from source below if you want them.
 
 **From source:**
 
@@ -136,7 +143,7 @@ which numbers to enter.
 
 ```text
 Model (MCP client)
-  │  MCP · 74 tools · pause on every tool return
+  │  MCP · 77 tools · pause on every tool return
   ▼
 astra (Python) — tools · reflex engine (~20 Hz) · physics · craft writer · journal · recorder
   │ kRPC 0.8.0: telemetry, control, nodes, warp
@@ -159,6 +166,9 @@ KSP 1.12.5 + MechJeb2 + ModuleManager + Harmony
   still discard progress made after it.
 - The bridge controls the game through KSP internals (kRPC, Harmony, MechJeb). Keep backups of
   anything you cannot afford to lose.
+
+The full boundary — what listens, the token, the DNS rebinding guard, and what is deliberately left
+unprotected — is in [`docs/SECURITY.md`](docs/SECURITY.md).
 
 ## Filming
 
@@ -183,8 +193,16 @@ The bridge reads frames back off-screen and pipes H.264 to ffmpeg. Each recordin
 ## Development
 
 ```bash
-.venv/Scripts/python.exe -m pytest -q tests csharp/KspAutomationBridge/Tests
+.venv/Scripts/python.exe -m pytest -q
 ```
+
+That one command runs both offline suites (`tests/` plus `csharp/KspAutomationBridge/Tests/`, which
+drives the bridge contract through `BridgeTestHost.cs` over real HTTP) — about 680 tests, no game
+required.
+
+Releasing, packaging and the acceptance steps are in
+[`docs/RELEASE_CHECKLIST.md`](docs/RELEASE_CHECKLIST.md); the security boundary is in
+[`docs/SECURITY.md`](docs/SECURITY.md).
 
 Tests never launch, load, save, warp or modify the game. Read
 [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) before adding a tool. In short: tools are synchronous

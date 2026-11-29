@@ -1,6 +1,6 @@
 <div align="center">
 
-<img src="docs/media/banner.jpg" width="100%" alt="ASTRA，Kerbal Space Program 的 AI 飞行乘组">
+<img src="https://github.com/QUNIXNG/astra-ksp/raw/main/docs/media/banner.jpg" width="100%" alt="ASTRA，Kerbal Space Program 的 AI 飞行乘组">
 
 [English](README.en.md) | 简体中文
 
@@ -13,6 +13,7 @@
 [![MCP](https://img.shields.io/badge/接口-MCP-6f42c1)](https://modelcontextprotocol.io/)
 [![kRPC](https://img.shields.io/badge/遥测-kRPC%200.8.0-1f8fff)](https://krpc.github.io/krpc/)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
+[![发布包](https://img.shields.io/badge/发布包-源码包%EF%BC%88需%20Python%EF%BC%89-orange)](#试一下)
 
 [它能做什么](#它能做什么) · [已有证据](#已有证据) · [试一下](#试一下) ·
 [工作原理](#工作原理) · [安全](#安全与副作用) · [工具手册](docs/TOOLS.md)
@@ -25,7 +26,7 @@ KSP 里造火箭不难，**飞**火箭难。转移窗口要算相位角，点火
 得知道正下方 3 km 有没有坡，Duna 的大气又薄到降落伞几乎不减速。这些事你可以手动做完，
 也可以写一堆 kOS 脚本——但脚本只在你提前想到的情况里有效，遇到意外就停在那儿了。
 
-ASTRA 换了条路：把正在运行的 KSP 变成 **74 个 MCP 工具**，交给 AI 当场决策。
+ASTRA 换了条路：把正在运行的 KSP 变成 **77 个 MCP 工具**，交给 AI 当场决策。
 它读真实遥测、搜当前安装的部件库、算 Δv、建节点、执行燃烧、着陆、出舱插旗，然后飞回家。
 
 仓库里**没有任何任务脚本**。目标高度、点火时刻、俯仰程序、分级时机、着陆点、安全裕度，
@@ -73,6 +74,11 @@ ASTRA 换了条路：把正在运行的 KSP 变成 **74 个 MCP 工具**，交�
 ```powershell
 pwsh -NoProfile -File install.ps1
 ```
+
+这个包是**源码包**，不是双击即用的可执行程序：`install.ps1` 要用本机的 Python 3.11+ 和 .NET
+Framework 的 `csc.exe` 现场建 venv、编译 C# 桥插件，上面那套前置条件一条都省不掉。包里刻意
+不带宣发素材（`docs/media`）和历史档案（`docs/history`），只保留装得起来、跑得起来、读得懂的
+东西——`tests/` 在包里，装完可直接 `pytest` 自检；那些素材在仓库里，要完整内容请走下面的源码安装。
 
 **从源码装**：
 
@@ -138,7 +144,7 @@ Python 客户端会自动读取；其他本机工具得自己发 `Authorization:
 
 ```text
 模型（MCP 客户端）
-  │  MCP · 74 个工具 · 每次工具返回即暂停
+  │  MCP · 77 个工具 · 每次工具返回即暂停
   ▼
 astra（Python）— 工具 · 约 20 Hz 反射引擎 · 物理计算 · craft 写入 · 日志 · 录像
   │ kRPC 0.8.0：遥测、控制、节点、时间扭曲
@@ -158,6 +164,9 @@ KSP 1.12.5 + MechJeb2 + ModuleManager + Harmony
   才会回收旧飞船。
 - 无人值守实验请用专用存档。检查点能帮你回滚，但恢复错了照样会丢之后的进度。
 - 插件靠 KSP 内部接口（kRPC、Harmony、MechJeb）干活，**任何不能丢的存档都请另外备份**。
+
+完整边界（监听地址、令牌、DNS rebinding 防护、哪些风险是刻意不防的）见
+[`docs/SECURITY.md`](docs/SECURITY.md)。
 
 ## 录像
 
@@ -182,8 +191,14 @@ KSP 1.12.5 + MechJeb2 + ModuleManager + Harmony
 ## 开发
 
 ```bash
-.venv/Scripts/python.exe -m pytest -q tests csharp/KspAutomationBridge/Tests
+.venv/Scripts/python.exe -m pytest -q
 ```
+
+这一条命令跑完两套离线测试（`tests/` 与 `csharp/KspAutomationBridge/Tests/`，后者用
+`BridgeTestHost.cs` 走真实 HTTP 驱动桥接契约），总共约 680 条，不需要启动游戏。
+
+发版流程、打包与验收步骤见 [`docs/RELEASE_CHECKLIST.md`](docs/RELEASE_CHECKLIST.md)；
+安全边界见 [`docs/SECURITY.md`](docs/SECURITY.md)。
 
 测试不会启动游戏、读档、写档、扭曲时间或改游戏。加工具前先读
 [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md)：工具是用 `@tool("<group>")` 注册的

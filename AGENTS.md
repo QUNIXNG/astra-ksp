@@ -105,7 +105,8 @@ identity (crew, parts, orbit), not by display name alone.
   that advances game time ends with `ksp().hold_for_deliberation()` and reports `paused`.
 - Never add a mission script, a fixed ascent or landing program, or a cheat (refuelling, spawning
   crew into a flying vessel). Capabilities, calculators, and reflexes only.
-- Tests: `.venv/Scripts/python.exe -m pytest -q tests/<file>.py`. Tests run offline; never launch,
+- Tests: `.venv/Scripts/python.exe -m pytest -q` runs both offline suites (`tests/` and
+  `csharp/KspAutomationBridge/Tests/`); append `tests/<file>.py` to narrow it. No game needed; never launch,
   load, save, warp, or change the game from a test.
 - Windows 11 with Git Bash and PowerShell. Write files as UTF-8; the console is GBK, so set
   `PYTHONIOENCODING=utf-8` when printing non-ASCII. Scratch files go in `.scratch/`.
