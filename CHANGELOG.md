@@ -4,7 +4,7 @@ Newest first. Each release groups its entries under **Added**, **Breaking change
 **Fixed and improved** — scan the second one before upgrading, since it lists what an existing
 setup or a written prompt would have to change.
 
-## Unreleased
+## 2.4.1 — 2026-11-29
 
 No tool changes: 77 tools in 9 groups. This is the install path and the test gate catching up with
 what the docs already promised.

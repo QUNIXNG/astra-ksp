@@ -96,7 +96,7 @@ Check:
   `PIP_NO_CACHE_DIR=1` when you want the published versions proven;
 - `pytest` reports 0 failed and no collection errors. Do not expect step 4's number: the package
   excludes `scripts/showcase`, so `tests/test_showcase_captions.py` skips at module level, before its
-  16 tests are ever collected. On 2.4.0 the package printed **677 passed, 6 skipped** over **682
+  16 tests are ever collected. On 2.4.1 the package printed **677 passed, 6 skipped** over **682
   collected**; the working tree prints **693 passed, 5 skipped** over **698 collected**. Both add up
   once the module skip is counted right: 682 = 677 + 5, and the sixth "skipped" is that one module,
   which pytest lists in the summary without counting it as collected (on the tree it is shipped, so
