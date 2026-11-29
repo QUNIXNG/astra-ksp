@@ -82,7 +82,7 @@ pwsh -NoProfile -File install.ps1
 这个包是**源码包**，不是双击即用的可执行程序：`install.ps1` 要用本机的 Python 3.11+ 和 .NET
 Framework 的 `csc.exe` 现场建 venv、编译 C# 桥插件，上面那套前置条件一条都省不掉。包里刻意
 不带宣发素材（`docs/media`）和历史档案（`docs/history`），只保留装得起来、跑得起来、读得懂的
-东西——`tests/` 在包里，装完可直接 `pytest` 自检；那些素材在仓库里，要完整内容请走下面的源码安装。
+东西——`tests/` 在包里，安装器顺手装了 pytest，装完可直接 `.venv\Scripts\python.exe -m pytest -q` 自检；那些素材在仓库里，要完整内容请走下面的源码安装。
 
 **从源码装**：
 
@@ -90,7 +90,7 @@ Framework 的 `csc.exe` 现场建 venv、编译 C# 桥插件，上面那套前�
 git clone https://github.com/QUNIXNG/astra-ksp.git
 cd astra-ksp
 python -m venv .venv
-.venv/Scripts/python.exe -m pip install -e ".[media]"
+.venv/Scripts/python.exe -m pip install -e ".[media,test]"
 ```
 
 ASTRA 会从 Steam 的 `libraryfolders.vdf` 和运行中的 `KSP_x64.exe` 找到游戏；要手动指定

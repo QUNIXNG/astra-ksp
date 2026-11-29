@@ -5,7 +5,13 @@ shape, so a reference can quietly outlive the tool it names. These tests point t
 assertion instead of at the AI mid-flight:
 
 * every ``tool_name(`` written in the docs must be a registered tool;
-* ``docs/TOOLS.md`` must be exactly what ``astra tools --markdown`` prints.
+* ``docs/TOOLS.md`` must be exactly what ``astra tools --markdown`` prints;
+* both READMEs state the registry's tool count, in the sentences that carry it.
+
+The README count is why this file exists at all: 2.3.0 added three tools and the READMEs kept saying
+74 in six places. A bare ``str(count) in text`` would not have caught it — ``377 Kerbin days`` and
+the ``3776AB`` badge already contain "77" — so every anchored mention is checked instead, and a
+vanished sentence fails rather than passing vacuously.
 
 Parameter and field names are covered transitively: TOOLS.md is generated from the registered
 signatures, so a renamed argument shows up as a diff here.
@@ -23,6 +29,15 @@ ROOT = Path(__file__).resolve().parents[1]
 # endpoints (`save(`, `launch_vessel(`), which are not tools. docs/TOOLS.md is covered wholesale.
 DOC_DIRS = ("knowledge",)
 TOOLS_MD = ROOT / "docs" / "TOOLS.md"
+
+# The sentences that state the tool count, one pattern per language, each capturing the number it
+# claims. `377 Kerbin days` and the `3776AB` badge in the shields.io link both contain "77", so the
+# number only means something anchored to the words around it. Every match must equal the registry
+# count: a stray leftover sentence fails too, not just the first one.
+TOOL_COUNT_REFS = {
+    "README.md": (r"(\d+) 个 MCP 工具", r"MCP · (\d+) 个工具"),
+    "README.en.md": (r"(\d+) MCP tools", r"MCP · (\d+) tools"),
+}
 
 # `tool_name(` — a backticked identifier in call position. Bare backticked words are left alone:
 # they are just as often a parameter or a result field.
@@ -48,6 +63,21 @@ def test_documented_tool_calls_are_registered():
             if name not in tools:
                 stale.append(f"{path.relative_to(ROOT).as_posix()}: {name}(")
     assert not stale, "documentation calls tools that no longer exist:\n" + "\n".join(stale)
+
+
+def test_readme_tool_count_matches_registry():
+    count = len(registry.load_all())
+    stale = []
+    for name, patterns in TOOL_COUNT_REFS.items():
+        text = (ROOT / name).read_text(encoding="utf-8")
+        for pattern in patterns:
+            hits = re.findall(pattern, text)
+            if not hits:
+                stale.append(f"{name}: nothing matches /{pattern}/ — the tool-count sentence changed shape")
+                continue
+            stale += [f"{name}: says {n} for /{pattern}/, registry has {count}"
+                      for n in hits if int(n) != count]
+    assert not stale, "README tool counts drifted from the registry:\n" + "\n".join(stale)
 
 
 def test_tools_reference_matches_the_registry():

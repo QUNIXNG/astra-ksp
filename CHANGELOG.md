@@ -4,6 +4,37 @@ Newest first. Each release groups its entries under **Added**, **Breaking change
 **Fixed and improved** — scan the second one before upgrading, since it lists what an existing
 setup or a written prompt would have to change.
 
+## Unreleased
+
+No tool changes: 77 tools in 9 groups. This is the install path and the test gate catching up with
+what the docs already promised.
+
+### Fixed and improved
+
+- **The installer now installs `pytest`.** `install.ps1` pulled `.[media]` while `pytest` sat in
+  `dev` next to `ruff`, so a clean machine that followed the download instructions got an
+  environment where the README's "`pytest` works right after install" was false —
+  `python -m pytest` answered `No module named pytest`. There is a new `test` extra
+  (`pytest>=8.0`) and both the installer and the source-install snippet in both READMEs use
+  `.[media,test]`, so a user gets the self-check without `ruff` and the rest of the dev tooling.
+  The CI job already installed `.[dev,media]`, which is why it stayed green through the gap.
+
+- **Release step 7 tests the package, with the package's own venv.** It ran
+  `<repo>/.venv/Scripts/python.exe -m pytest -q` inside the extracted directory — and that venv is
+  an editable install pointing at the checkout's `src/`, so the smoke test imported the working tree
+  and never touched the packaged source. It now runs `install.ps1 -SkipBridge` in the extracted copy
+  and then that copy's `.venv`, which also exercises the installer itself. The expected numbers are
+  written down as the package's own (682 collected / 677 passed / 6 skipped on 2.4.0), not as "step 4
+  minus skips": the package excludes `scripts/showcase`, so `tests/test_showcase_captions.py`
+  skips its 16 tests wholesale.
+
+- **The contract test guards the README tool count.** 2.3.0 added three tools, the READMEs kept
+  saying 74, and `tests/test_docs_contract.py` covered `knowledge/` and `docs/TOOLS.md` but never
+  the READMEs. It now checks every sentence that states the count, in both languages, against
+  `len(registry.load_all())`. Matching is anchored (`77 个 MCP 工具`, `MCP · 77 tools`, …) because a
+  bare substring test is vacuous here: `377 Kerbin days` and the `3776AB` badge already contain
+  "77", so it would pass with 74 in the text.
+
 ## 2.4.0 — 2026-11-29
 
 No tool changes: 77 tools in 9 groups before and after, and the bridge is untouched at 2.2.0 (no dll

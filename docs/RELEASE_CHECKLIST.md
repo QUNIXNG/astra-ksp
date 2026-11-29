@@ -45,9 +45,9 @@ normalized, so a CRLF file on Windows is fine — but commit it, do not leave a 
 .venv/Scripts/python.exe -m ruff check .
 ```
 
-`pytest -q` runs both offline suites (`tests/` and `csharp/KspAutomationBridge/Tests/`) — about 680
+`pytest -q` runs both offline suites (`tests/` and `csharp/KspAutomationBridge/Tests/`) — about 690
 tests, no game needed. Anything skipped must be a documented skip (`pytest.skip` with a reason), not
-a collection error.
+a collection error. Step 7 expects a *different* count from this one; the package ships fewer tests.
 
 ## 5. CHANGELOG
 
@@ -74,21 +74,35 @@ package. Check:
 
 ## 7. Smoke-test the package, not the working tree
 
-The package is what users download, so test the extracted copy:
+The package is what users download, so install and test the extracted copy with **its own** venv.
+`<repo>/.venv` proves nothing here: it holds an editable install pointing at the working tree's
+`src/`, so `import astra` resolves to the checkout, not to what the zip contains.
 
 ```bash
 rm -rf /tmp/astra-pkg && mkdir -p /tmp/astra-pkg && cd /tmp/astra-pkg
 unzip -q <repo>/dist/astra-ksp-<version>-win64.zip
 cd astra-ksp-<version>
-<repo>/.venv/Scripts/python.exe -m pytest -q
+pwsh -NoProfile -File ./install.ps1 -SkipBridge        # creates ./.venv, needs PyPI access
+.venv/Scripts/python.exe -m pytest -q
+.venv/Scripts/python.exe -m astra tools --markdown | head -4
 ```
 
-Expect the same pass count as step 4 minus skips, and no collection errors. A test that reads
-something the package deliberately excludes must skip, not fail — that is what
-`tests/test_showcase_captions.py` does for `scripts/showcase`.
+Check:
 
-If the release touches `install.ps1`, also run it from the extracted copy with `-SkipBridge` to
-confirm the venv path works without KSP installed.
+- `install.ps1` exits 0 and `pytest` exists in the venv it just created — the installer pulls the
+  `test` extra, which is what makes the README's "`pytest` works right after install" true for a
+  download, not just for a checkout with `dev`;
+- the pip step really reached the index. A warm wheel cache can satisfy the install offline, so add
+  `PIP_NO_CACHE_DIR=1` when you want the published versions proven;
+- `pytest` reports 0 failed and no collection errors. Do not expect step 4's number: the package
+  excludes `scripts/showcase`, so `tests/test_showcase_captions.py` (16 tests) skips wholesale. On
+  2.4.0 the package collected **682 / 677 passed / 6 skipped** against the working tree's
+  **698 / 693 passed / 5 skipped**;
+- every skip carries a documented reason (`pytest.skip` with a message), not a collection accident;
+- the tool header reads `77 tools in 9 groups` — read it from inside the packaged venv, since that
+  is the registry a user actually gets.
+
+If `install.ps1` or `pyproject.toml` changed, this run *is* their test; do not skip it.
 
 ## 8. Publish
 

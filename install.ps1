@@ -53,9 +53,10 @@ if (-not (Test-Path $py)) {
 # -- 3) 依赖 ------------------------------------------------------------------------------------
 # 必须是 -e（editable）：ASTRA 用配置目录定位 knowledge/、missions/ 和 csharp 源码，
 # 装成普通包会把这些路径指到 site-packages 里去。
+# 带上 test extra：README 承诺装完就能 pytest 自检，这件事得对下载 zip 的人成立。
 Write-Host '安装依赖（需要联网访问 PyPI）…'
 & $py -m pip install --quiet --upgrade pip
-& $py -m pip install --quiet -e '.[media]'
+& $py -m pip install --quiet -e '.[media,test]'
 if ($LASTEXITCODE -ne 0) { throw 'pip install 失败：检查网络和 pip 源' }
 
 # -- 4) 桥接插件 ---------------------------------------------------------------------------------

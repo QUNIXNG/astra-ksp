@@ -19,6 +19,9 @@ dependencies = [
 
 [project.optional-dependencies]
 media = ["imageio-ffmpeg>=0.5", "numpy>=1.24"]
+# The installer ships `test` too: the READMEs promise `pytest` works right after install, and that
+# promise has to hold for someone who downloaded the zip, not only for a repo checkout with `dev`.
+test = ["pytest>=8.0"]
 dev = ["pytest>=8.0", "ruff>=0.17"]
 
 [project.scripts]

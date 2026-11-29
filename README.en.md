@@ -81,8 +81,9 @@ pwsh -NoProfile -File install.ps1
 That zip is a **source package**, not a drag-and-drop executable: `install.ps1` builds the venv and
 compiles the C# bridge with the local Python 3.11+ and .NET Framework `csc.exe`, so none of the
 requirements above go away. Marketing assets (`docs/media`) and the history file (`docs/history`)
-are deliberately left out to keep the download small — `tests/` is in, so `pytest` works right after
-installing. Those assets live in the repo; install from source below if you want them.
+are deliberately left out to keep the download small — `tests/` is in and the installer pulls in
+pytest, so `.venv/Scripts/python.exe -m pytest -q` works right after installing. Those assets live in
+the repo; install from source below if you want them.
 
 **From source:**
 
@@ -90,7 +91,7 @@ installing. Those assets live in the repo; install from source below if you want
 git clone https://github.com/QUNIXNG/astra-ksp.git
 cd astra-ksp
 python -m venv .venv
-.venv/Scripts/python.exe -m pip install -e ".[media]"
+.venv/Scripts/python.exe -m pip install -e ".[media,test]"
 ```
 
 Close KSP, then build and install the bridge plugin. This compiles against your KSP install with
