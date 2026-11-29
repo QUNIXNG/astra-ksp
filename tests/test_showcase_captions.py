@@ -8,7 +8,13 @@ from pathlib import Path
 import pytest
 
 ROOT = Path(__file__).resolve().parents[1]
-_SPEC = importlib.util.spec_from_file_location("showcase_make_video", ROOT / "scripts" / "showcase" / "make_video.py")
+_SHOWCASE = ROOT / "scripts" / "showcase" / "make_video.py"
+# The release zip leaves scripts/showcase out (it is marketing tooling, not runtime), so an install
+# from that zip has nothing to import here. Skip rather than fail: the code under test is absent,
+# not broken.
+if not _SHOWCASE.exists():
+    pytest.skip(f"showcase tooling not shipped: {_SHOWCASE}", allow_module_level=True)
+_SPEC = importlib.util.spec_from_file_location("showcase_make_video", _SHOWCASE)
 mv = importlib.util.module_from_spec(_SPEC)
 sys.modules[_SPEC.name] = mv  # dataclasses look the module up while it executes
 _SPEC.loader.exec_module(mv)

@@ -31,7 +31,9 @@ where = ["src"]
 astra = ["py.typed"]
 
 [tool.pytest.ini_options]
-testpaths = ["tests"]
+# Both offline suites: the Python tools/reflex tests and the C# bridge contract tests, which drive
+# BridgeTestHost.cs over real HTTP. `pytest -q` on a fresh checkout runs everything; no game needed.
+testpaths = ["tests", "csharp/KspAutomationBridge/Tests"]
 pythonpath = ["src"]
 
 [tool.ruff]
