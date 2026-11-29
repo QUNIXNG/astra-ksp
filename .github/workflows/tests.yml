@@ -33,8 +33,10 @@ jobs:
           python-version: ${{ matrix.python }}
           cache: pip
       - name: install
-        # media brings imageio-ffmpeg, which the showcase caption tests import through make_video.py
-        run: python -m pip install -e ".[dev,media]"
+        # The installer's extras (media, test) plus ruff. CI installs what a user gets and then the dev
+        # tooling, so a missing extra fails here instead of on a fresh machine. `media` also brings
+        # imageio-ffmpeg, which the showcase caption tests import through make_video.py.
+        run: python -m pip install -e ".[dev,media,test]"
       - name: lint
         run: python -m ruff check src/ tests/
       - name: tests
