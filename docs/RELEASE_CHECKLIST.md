@@ -49,6 +49,25 @@ normalized, so a CRLF file on Windows is fine — but commit it, do not leave a 
 tests, no game needed. Anything skipped must be a documented skip (`pytest.skip` with a reason), not
 a collection error. Step 7 expects a *different* count from this one; the package ships fewer tests.
 
+### If MechJeb2 moved
+
+MechJeb2 is a development build that is rebuilt often, and the bridge is compiled against its
+assembly (`using MuMech;` plus a `Reference` to `GameData/MechJeb2/Plugins/MechJeb2.dll`) — nothing
+here is reflection. So when MJ changes, rebuild before releasing and before flying:
+
+```bash
+.venv/Scripts/python.exe -m astra bridge build     # a moved type or member fails here, at compile time
+.venv/Scripts/python.exe -m astra bridge install   # KSP must be closed; the dll is memory-mapped
+```
+
+Check the deploy by hash, not by file time: `csharp/build/KspAutomationBridge.dll` against the copy
+in `GameData/KspAutomationBridge/Plugins/`. Do not compare with an older release’s hash — `csc`
+embeds a fresh MVID, so two builds of the same source differ.
+
+Then in game: `mj_status` (it walks every autopilot module, so a renamed or removed module shows up
+first) and one `mj_plan` with `place=false`. A bridge built against a different MJ generation
+compiles fine and fails only at run time, with `MissingMethodException` or `TypeLoadException`.
+
 ## 5. CHANGELOG
 
 Add a `## <version> — <date>` section at the top, grouped under **Added**, **Breaking changes** and
@@ -123,4 +142,6 @@ If `install.ps1` or `pyproject.toml` changed, this run *is* their test; do not s
 - A live flight. Nothing here starts KSP; releases that change flight behaviour still need a real
   session before the tag, and the release notes should say which missions were re-flown.
 - Mod compatibility beyond the pinned versions (KSP 1.12.5, kRPC 0.8.0, MechJeb2, ModuleManager,
-  Harmony). `tests/test_krpc_contract.py` catches a kRPC upgrade; nothing catches a MechJeb one.
+  Harmony). `tests/test_krpc_contract.py` catches a kRPC upgrade at test time; nothing catches a
+  MechJeb one except rebuilding the bridge, which fails at compile time if a type or member moved
+  and at run time if one changed behaviour. Rebuild it after every MJ update; step 4 says how.
