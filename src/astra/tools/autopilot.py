@@ -416,7 +416,8 @@ def mj_land(
     touchdown_speed_mps: Annotated[float, Field(description="Vertical speed at touchdown, m/s.")],
     deploy_gears: Annotated[bool, Field(
         description="Deploy landing gear/legs before touchdown. MechJeb is told as well and does lower them "
-                    "itself; ASTRA reads every leg's real state and only toggles the ones still stowed.")],
+                    "itself; ASTRA reads every leg's real state and only toggles the set when one is stowed. "
+                    "The reply's `gears.down` is how many legs are physically extended;")],
     deploy_chutes: Annotated[bool, Field(description="Let MechJeb deploy parachutes (atmospheric bodies).")],
     watch: _WATCH,
     max_game_s: _MAX_GAME_S = None,
@@ -445,16 +446,17 @@ def mj_land(
     if facts["atmosphere_depth_m"] and facts["periapsis_alt_m"] > facts["atmosphere_depth_m"]:
         facts["note"] = "periapsis is above the atmosphere"
     _require_core(_status())
-    gears: dict[str, Any] = {"requested": deploy_gears, "deployed": None}
+    gears: dict[str, Any] = {"requested": deploy_gears}
     if deploy_gears:
         # MechJeb lowers the legs on its own, and `control.gear` cannot be used to check or force them: it is
         # the action-group switch, reads False with all four legs out, and toggling it on deployed legs
         # retracts them. So read each leg's own state and toggle the set once if any leg is stowed.
         with k.running():
             gears.update(deploy_legs(v, tick=k.tick))
-        gears["deployed"] = gears["down"]
         if gears["legs"] == 0:
             gears["note"] = "the craft has no landing legs; deploy_gears did nothing"
+        elif gears["unknown"]:
+            pass  # deploy_legs already explained why it refused to toggle
         elif gears["stowed"]:
             gears["note"] = "legs still stowed after the toggle: " + ", ".join(gears["stowed"][:4])
     reply = k.bridge.post("/mj-land", {"targeted": targeted, "lat": lat_deg if targeted else None,

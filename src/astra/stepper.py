@@ -81,7 +81,18 @@ def _advance(k: Any, seconds: float, poll_s: float) -> tuple[float, float, int, 
         ut = float(k.sc.ut)
         elapsed = ut - start_ut
         if elapsed >= seconds - 1e-6:
-            return ut, elapsed, warp, elapsed - seconds
+            over = elapsed - seconds
+            tolerated = max(seconds * MAX_OVERSHOOT, 0.5)
+            if over > tolerated:
+                # One poll ran past the end: the slice is not a decision boundary any more, and continuing from
+                # a reading taken this far off is how a correction gets sized for the wrong orbit.
+                raise AstraError(
+                    f"the slice overshot by {over:.1f} game seconds ({seconds:g} s asked, {elapsed:.1f} s passed) "
+                    f"at {warp}x time warp",
+                    "the game is paused here: check the orbit before deciding anything, and drop the warp "
+                    "(space_center.rails_warp_factor = 0) if the next slice has to be fine",
+                )
+            return ut, elapsed, warp, over
         now = time.monotonic()
         if ut > last_ut + 1e-9:
             last_ut = ut
@@ -94,6 +105,16 @@ def _advance(k: Any, seconds: float, poll_s: float) -> tuple[float, float, int, 
                 "GET /pause reports paused and pauseMenuOpen)",
             )
         warp = _warp(k)
+        # The warp may also rise *during* the slice. Reporting the overshoot afterwards cannot undo a burn that
+        # already ran long, so refuse the moment the poll stops being fine enough — the same bound the caller
+        # checked against before the slice started.
+        if warp * MIN_POLL_S > seconds * MAX_OVERSHOOT:
+            raise AstraError(
+                f"time warp rose to {warp}x mid-slice: one poll now covers {warp * MIN_POLL_S:g} game seconds "
+                f"of a {seconds:g} s slice",
+                "the slice was stopped rather than completed: drop the warp (space_center.rails_warp_factor = 0) "
+                "and step again from the current UT",
+            )
         remaining = seconds - elapsed
         # Under warp one poll can cover many game seconds, so aim the sleep at what is left.
         nap = min(poll_s, remaining / warp) if warp > 1 else poll_s

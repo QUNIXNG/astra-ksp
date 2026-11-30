@@ -4,6 +4,36 @@ Newest first. Each release groups its entries under **Added**, **Breaking change
 **Fixed and improved** — scan the second one before upgrading, since it lists what an existing
 setup or a written prompt would have to change.
 
+## 2.6.3 — 2026-11-30
+
+No new tools, no bridge change. Three edges in the leg reader and one in `astra step`.
+
+### Fixed and improved
+
+- **读不到腿状态时不再把它当成“没有这条腿”。** `leg_parts` 以前用“能否读到 `stateString`”判断
+  是不是腿，于是读失败的腿直接被丢出列表：四条腿的船可能被报成三条，甚至 `legs: 0` 加一句
+  “没有起落架”。现在能不能算腿看模块是否在场，状态另算；读不出的腿列在 `gears.unknown` 里，
+  而且**一次也不 Toggle**——看不见的腿不敢盲拨，一次就是整组。
+- **动画在跑就先等它跑完，再决定要不要拨。** 以前四条都在 `Deploying...` 时“已放下的腿”为空、
+  “收起的腿”也为空，于是既不等待也不拨，直接返回一个 `down: 0` 的报告；``一条在动 + 一条收起`` 时
+  更糟——会对着一组正在展开的腿再拨一次，等于当场发退回。现在的顺序是：先等动画稳定 → 重读全部
+  状态 → 确实有腿收起才拨一次 → 再等到全部落下（超时则原样报出，不再动）。
+- **`step` 遇到倍率中途飙高立即停，而不是事后报一个超量。** 以前粗倍率只在切片开始前拒一次；
+  中途从 1x 跳到 1000x 时轮询间隔被压到 0.02 s，那 0.02 s 本身就能推进 20 游戏秒，结束时报
+  `overshoot_s` 对已经烧过头的轨道修正没有意义。现在两处插刀：轮询中一旦发现 `倍率 × 最短轮询`
+  超过切片容差就立刻抛错，以及一片结束时溢出超过 `max(切片 25%, 0.5 s)` 也报错（报错时游戏已被
+  暂停，提示你先重新读数再决定）。
+- **`mj_land` 的 `gears` 结构统一，并当作不兼容变更。** 以前同时给 `deployed`（2.6.0 是布尔，
+  2.6.1 变成数量）和 `down`（数量），两个字段语义重叠。现在只保留 `down`（物理上已展开的条数）、
+  `legs`（腿数）、`toggled`（这次是否真的拨了）、`stowed`、`unknown`、`note`；`deployed` 已删除。
+  旧版客户端把 `deployed` 当布尔用的会拿到 None（未请求时）或数量，注意这个差异。
+
+### 真机 / 测试
+
+新增六条测试：三条腿读不出时报 `unknown` 且不拨、全组在动画中时绝不拨、一条动一条收起时先等再拨一次、
+倍率中途升到 1000x 时停切片并保持暂停、只缺一个倍率属性仍可用、无腿船报 `legs: 0` 而不是假
+“已全部展开”。
+
 ## 2.6.2 — 2026-11-30
 
 No new tools, no bridge change. Two safety holes in `astra step` closed, and one sentence in the

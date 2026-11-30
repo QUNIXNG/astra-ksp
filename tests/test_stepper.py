@@ -209,6 +209,25 @@ def test_the_overshoot_of_a_coarse_poll_is_reported_not_hidden(clock):
     assert "over" in format_line(result) or result["overshoot_s"] <= 0.05
 
 
+def test_a_warp_that_rises_mid_slice_stops_the_slice_instead_of_reporting_it_afterwards(clock, monkeypatch):
+    """Reporting the overshoot afterwards cannot undo a burn that already ran long."""
+    conn = _FakeConn(clock=clock)
+    calls = {"n": 0}
+
+    def sleep(seconds: float) -> None:
+        calls["n"] += 1
+        if calls["n"] == 2:
+            clock.rails_warp_factor = 1000
+        clock.sleep(seconds)
+
+    monkeypatch.setattr(stepper.time, "sleep", sleep)
+    with pytest.raises(AstraError) as excinfo:
+        step(10, conn=conn)
+
+    assert "1000x" in str(excinfo.value) or "overshot" in str(excinfo.value)
+    assert conn.paused is True, "the slice is stopped, not left running"
+
+
 def test_pause_style_none_is_refused_instead_of_silently_not_stepping(clock):
     conn = _FakeConn(style="none", clock=clock)
 

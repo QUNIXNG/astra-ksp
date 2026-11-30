@@ -1843,9 +1843,10 @@ def test_mj_land_deploys_only_the_legs_that_are_stowed(k):
 
     out = call("mj_land", targeted=False, touchdown_speed_mps=1.5, deploy_gears=True, deploy_chutes=False, watch=False)
 
-    assert out_leg.toggled == 1, "the stowed leg is toggled"
-    assert in_leg.toggled == 0, "a leg MechJeb already lowered is left alone"
-    assert out["gears"]["legs"] == 2 and out["gears"]["deployed"] == 2
+    assert out_leg.toggled == 1, "the stowed leg is toggled once, for the whole set"
+    assert in_leg.toggled == 0, "one toggle drives the set; toggling each leg would retract it"
+    assert out["gears"]["legs"] == 2 and out["gears"]["down"] == 2
+    assert "deployed" not in out["gears"], "the count is `down`; a boolean `deployed` was ambiguous"
     assert v.control.gear is False, "the gear action group is not the legs and must not be shown"
 
 
@@ -1858,7 +1859,7 @@ def test_mj_land_leaves_the_gear_alone_when_it_was_not_asked(k):
     out = call("mj_land", targeted=False, touchdown_speed_mps=1.5, deploy_gears=False, deploy_chutes=False, watch=False)
 
     assert leg.toggled == 0
-    assert out["gears"] == {"requested": False, "deployed": None}
+    assert out["gears"] == {"requested": False}
 
 
 def test_mj_land_says_so_when_there_are_no_legs_to_deploy(k):

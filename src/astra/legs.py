@@ -53,11 +53,17 @@ def _moving(state: str | None) -> bool:
 
 
 def leg_parts(vessel: Any) -> list[Any]:
-    return [part for part in getattr(vessel.parts, "all", None) or [] if leg_state(part) is not None]
+    """Every part that *is* a leg, whether or not its state can be read right now.
+
+    Identifying legs by a successful state read would hide a leg whose field throws: the craft would look
+    like it has three legs instead of four, or none at all, and `deploy_legs` would happily report "no
+    landing legs". Presence is decided by the module; the state is a separate question.
+    """
+    return [part for part in getattr(vessel.parts, "all", None) or [] if _leg_module(part) is not None]
 
 
 def legs_down(vessel: Any) -> int:
-    """How many legs report themselves extended (0 when the craft has none)."""
+    """How many legs report themselves extended (0 when the craft has none or none can be read)."""
     return sum(1 for part in leg_parts(vessel) if _down(leg_state(part)))
 
 
@@ -70,21 +76,54 @@ def _toggle(part: Any) -> bool:
     return False
 
 
+def _settle(parts: list[Any], tick: Callable[[float], None] | None, timeout_s: float, poll_s: float) -> list[str | None]:
+    """Let an animation already in flight finish; returns the states afterwards."""
+    states: list[str | None] = [leg_state(part) for part in parts]
+    if tick is None or not any(_moving(state) for state in states):
+        return states
+    waited = 0.0
+    while waited < timeout_s and any(_moving(state) for state in states):
+        tick(poll_s)
+        waited += poll_s
+        states = [leg_state(part) for part in parts]
+    return states
+
+
 def deploy_legs(vessel: Any, tick: Callable[[float], None] | None = None,
                 timeout_s: float = 8.0, poll_s: float = 0.4) -> dict[str, Any]:
     """Deploy legs if any are stowed, then report every leg's state.
 
+    Order matters and was measured: an animation already running is allowed to finish **before** anything is
+    toggled (one toggle drives the whole set, so toggling mid-animation reverses it), and a leg whose state
+    cannot be read stops the whole thing—toggling a set you cannot see is how a craft ends up landing on its
+    belly.
+
     `tick(seconds)` must advance the sim with the game unpaused: the deploy animation needs continuous
-    physics time, and a pause mid-animation leaves the legs where they were. Without `tick` the report
-    is what the legs say immediately after the toggle, which is not settled.
+    physics time, and a pause mid-animation leaves the legs where they were. Without `tick` the report is
+    what the legs say immediately, which is not settled.
     """
     parts = leg_parts(vessel)
-    report: dict[str, Any] = {"legs": len(parts), "down": 0, "toggled": False, "stowed": []}
+    report: dict[str, Any] = {"legs": len(parts), "down": 0, "toggled": False, "stowed": [], "unknown": []}
     if not parts:
         return report
-    states = [leg_state(part) for part in parts]
-    stowed_now = [state for state in states if not _down(state) and not _moving(state)]
-    if stowed_now:
+    names = [getattr(part, "name", "?") for part in parts]
+    states = _settle(parts, tick, timeout_s, poll_s)
+    unknown = [name for name, state in zip(names, states) if state is None]
+    if unknown:
+        # A leg we cannot see is not a leg that is missing, and it is not a leg we may move blind either.
+        report.update({"down": sum(1 for state in states if _down(state)), "unknown": unknown})
+        report["stowed"] = [name for name, state in zip(names, states) if state is not None and not _down(state)]
+        report["note"] = (
+            f"{len(unknown)} of {len(parts)} legs could not be read ({', '.join(unknown[:4])}), so nothing was "
+            "toggled: the legs may already be out, and one toggle drives the whole set"
+        )
+        return report
+    if any(_moving(state) for state in states):
+        report.update({"down": sum(1 for state in states if _down(state))})
+        report["stowed"] = [name for name, state in zip(names, states) if not _down(state)]
+        report["note"] = f"the legs were still moving after {timeout_s:g} s, so nothing was toggled"
+        return report
+    if any(not _down(state) for state in states):
         # One toggle moves the whole set; toggling per-leg deploys then retracts.
         report["toggled"] = _toggle(parts[0])
         if report["toggled"] and tick is not None:
@@ -96,5 +135,5 @@ def deploy_legs(vessel: Any, tick: Callable[[float], None] | None = None,
                 if not any(_moving(state) for state in states):
                     break
     report["down"] = sum(1 for state in states if _down(state))
-    report["stowed"] = [getattr(part, "name", "?") for part, state in zip(parts, states) if not _down(state)]
+    report["stowed"] = [name for name, state in zip(names, states) if not _down(state)]
     return report

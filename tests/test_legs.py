@@ -122,5 +122,65 @@ def test_an_animation_that_never_finishes_is_reported_not_waited_on_forever():
 
 
 def test_a_craft_without_legs_reports_zero_instead_of_raising():
-    assert deploy_legs(_vessel(_part("tank", None))) == {"legs": 0, "down": 0, "toggled": False, "stowed": []}
+    assert deploy_legs(_vessel(_part("tank", None))) == {
+        "legs": 0, "down": 0, "toggled": False, "stowed": [], "unknown": [],
+    }
     assert legs_down(_vessel(_part("tank", None))) == 0
+
+
+def test_a_leg_whose_state_cannot_be_read_is_counted_and_never_toggled_blind():
+    """Four legs, three unreadable, must not read as "one leg" or "no legs" — and must not be toggled."""
+    group: list[_Field] = []
+    legs = [_part("landingLeg1-2", "Retracted", group)]
+    legs += [_part("landingLeg1-2", "Deployed", group, field_raises=True) for _ in range(3)]
+
+    report = deploy_legs(_vessel(*legs), tick=lambda seconds: None)
+
+    assert report["legs"] == 4, "presence comes from the module, not from a successful read"
+    assert len(report["unknown"]) == 3
+    assert report["toggled"] is False, "one toggle drives the set, so an unreadable leg stops it"
+    assert "nothing was" in report["note"]
+    assert sum(leg._event.fired for leg in legs) == 0
+
+
+def test_an_animation_already_in_flight_is_waited_for_before_anything_is_toggled():
+    group: list[_Field] = []
+    legs = [_part("landingLeg1-2", "Deploying...", group) for _ in range(4)]
+    fired_at_tick: list[int] = []
+    calls = {"n": 0}
+
+    def tick(seconds: float) -> None:
+        calls["n"] += 1
+        fired_at_tick.append(sum(leg._event.fired for leg in legs))
+        if calls["n"] >= 2:
+            for field in group:
+                field.value = "Deployed"
+
+    report = deploy_legs(_vessel(*legs), tick=tick)
+
+    assert all(count == 0 for count in fired_at_tick), "a toggle mid-deploy would retract the set"
+    assert report["toggled"] is False and report["down"] == 4
+    assert report["unknown"] == [] and report["stowed"] == []
+
+
+def test_one_leg_moving_and_another_stowed_settles_first_then_toggles_once():
+    group: list[_Field] = []
+    moving = _part("landingLeg1-2", "Deploying...", group)
+    stowed = _part("landingLeg1-2", "Retracted", group)
+    calls = {"n": 0}
+    fired: list[int] = []
+
+    def tick(seconds: float) -> None:
+        calls["n"] += 1
+        fired.append(sum(part._event.fired for part in (moving, stowed)))
+        if calls["n"] == 2:
+            moving._field.value = "Deployed"
+        if calls["n"] >= 3:
+            for field in group:
+                field.value = "Deployed"
+
+    report = deploy_legs(_vessel(moving, stowed), tick=tick)
+
+    assert fired[0] == 0 and fired[1] == 0, "nothing is toggled while the set is still moving"
+    assert report["toggled"] is True
+    assert report["down"] == 2
