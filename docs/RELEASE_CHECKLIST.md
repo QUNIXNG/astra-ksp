@@ -68,6 +68,24 @@ Then in game: `mj_status` (it walks every autopilot module, so a renamed or remo
 first) and one `mj_plan` with `place=false`. A bridge built against a different MJ generation
 compiles fine and fails only at run time, with `MissingMethodException` or `TypeLoadException`.
 
+That is the smoke test. The acceptance test is to fly each of the three control tools once, because
+they fail in ways `mj_status` cannot show:
+
+1. `mj_ascent` to an 80 km orbit. It does not ignite from the pad (the bridge stages once for it),
+   and it reaches apoapsis by placing a circularization node for the node executor — a
+   `control.throttle` of 0.00 at that moment means `LEAD`, not a stall. Its circularization
+   reliably parks at roughly 96 × 64.6 km rather than a round orbit; topping that up is a
+   ~11 m/s node, which is the right size for step 2.
+2. `mj_execute_node` with that small node: it aligns, cuts off on its own criteria and removes the
+   node when the remaining Δv is spent. Keep `autowarp` off below ~70 km — KSP refuses to warp
+   there and the executor sits in `INITIAL_WARP` waiting for a time that never comes.
+3. `mj_land` on a powered descent: expect a self-planned ignition, throttle closing with altitude
+   and a touchdown near `touchdown_speed_mps`. It does **not** deploy legs even with
+   `deploy_gears=true`; set `vessel.control.gear = true` yourself before touchdown.
+
+A craft without the TWR cannot test any of this: the lander needs TWR ≥ 1.5 at touchdown mass (a
+single engine rated for the full stack's weight gives 0.7 and lands at 200 m/s).
+
 ## 5. CHANGELOG
 
 Add a `## <version> — <date>` section at the top, grouped under **Added**, **Breaking changes** and
