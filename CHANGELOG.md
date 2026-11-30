@@ -4,6 +4,34 @@ Newest first. Each release groups its entries under **Added**, **Breaking change
 **Fixed and improved** — scan the second one before upgrading, since it lists what an existing
 setup or a written prompt would have to change.
 
+## 2.6.0 — 2026-11-30
+
+No new tools and no bridge change: 77 tools in 9 groups, the C# is untouched at 2.2.0. What changed is
+the behaviour of two things that were quietly lying.
+
+### Breaking changes
+
+- **`astra step` 的秒数是游戏时间，不是墙上时钟。** 以前 `time.sleep(seconds)` 让“10 秒”在 4 倍加速
+  下实际推进 40 秒游戏时间，而这本来就是为了不把轨道烧过头才存在的命令。现在按 UT 增量计量，加速
+  下自动缩短轮询间隔；加速倍数粗到一片根本切不细时（一轮询就能跳过片长的四分之一）**直接拒绝**而
+  不是静默超过，提示先降速或要更长的片。返回体因此多了 `slept_s`、`game_s`、`warp`、`ut`，行里也
+  带 `+5.0s game/0.3s wall` 与 `warp 4x`。依赖 `step` 耗时行为或 `time.sleep` 语义的脚本需要看一眼。
+- **`ASTRA_PAUSE_STYLE=none` 下 `astra step` 会拒绝运行。** 以前它照样执行、照样打一行很正常的读数，
+  而游戏其实一动没动（既解不开暂停，也暂停不回去）。现在报错并说明改 `silent` 或 `menu`。
+
+### Fixed and improved
+
+- **`mj_land` 的 `deploy_gears` 现在真的放起落架。** 参数一直是传给 MechJeb 的，但实测一趟动力下降
+  全程 `control.gear == False`，4 条腿一直收着落地。现在 ASTRA 自己在交权前把开关推上去，并在回复
+  里报 `gears: {requested, deployed}`；开关没生效时给 `note` 提示查腿和动作组。参数说明也改成不再
+  暗示 MechJeb 包办。
+- **`--repeat` 不再被误读成“每片一次决策”。** help 写成 `a batch, with no decision between slices`；
+  `--repeat 0`、负数现在被拒，不再被 `max(1, …)` 悄悄改成一次。
+- **一片里时钟不动就报错。** 以前遇到游戏没真正推进（暂停策略、加载、主线程卡住），`step` 会等满
+  秒数后打一行看不出异常的数据；现在墙上 3 秒没有 UT 增量就抛 `the sim stopped advancing`。
+- **`step` 只把暂停放回它自己放开过的那次。** 对着一个本来在跑的游戏调用 `step`，不会再替你按下
+  暂停，与 `pause_between_commands` 的语义一致。
+
 ## 2.5.0 — 2026-11-30
 
 No tool changes: 77 tools in 9 groups before and after, and the bridge is untouched at 2.2.0 — the

@@ -10,6 +10,10 @@ afterwards. That is how a circularisation burn once ran past its target into an 
 trajectory: nothing re-read the orbit while it burned, and the trigger it had been given
 (``periapsis_altitude >= 78000``) cannot fire while a continuous prograde burn keeps raising the
 apoapsis first. One slice, one reading, one decision.
+
+A slice is measured in **game** seconds, not wall-clock seconds. Under time warp the two differ by
+the warp factor, and the slices where the difference matters (a 5 s burn, a final descent) are
+exactly the ones where a wall-clock :func:`time.sleep` would overshoot the whole burn.
 """
 
 from __future__ import annotations
@@ -17,10 +21,15 @@ from __future__ import annotations
 import time
 from typing import Any
 
+from astra.errors import AstraError
 from astra.ksp import ksp
 from astra.telemetry import probe
 
 MAX_STEP_S = 600.0  # a slice longer than this is a stretch nobody is watching
+POLL_S = 0.05  # how often the slice re-reads the clock while it runs
+MIN_POLL_S = 0.02  # never spin faster than this, whatever the warp factor suggests
+STALL_S = 3.0  # wall seconds without the clock moving before the slice gives up
+MAX_OVERSHOOT = 0.25  # a slice may land this much (fraction) past its target before the warp is called too coarse
 
 # The metrics worth reading between slices: where the ship is, what it is doing to get there, and
 # how much of the stack is left. Part temperatures and target data are slower and belong to
@@ -40,8 +49,44 @@ ROW_FIELDS = (
 )
 
 
-def step(seconds: float = 10.0, *, pause: bool = True, conn: Any = None) -> dict[str, Any]:
-    """Let the game run for ``seconds`` of real time, then stop it and read the ship.
+def _warp(k: Any) -> int:
+    """The current time-warp factor; 1 when warping is off or cannot be read."""
+    try:
+        return max(1, int(k.sc.rails_warp_factor), int(k.sc.physics_warp_factor))
+    except Exception:  # noqa: BLE001 - a missing warp stream must not fail a slice
+        return 1
+
+
+def _advance(k: Any, seconds: float, poll_s: float) -> tuple[float, float, int]:
+    """Run until UT has advanced ``seconds``; returns (ut, game_s, warp seen)."""
+    start_ut = float(k.sc.ut)
+    stalled_since = time.monotonic()
+    last_ut = start_ut
+    warp = 1
+    while True:
+        ut = float(k.sc.ut)
+        elapsed = ut - start_ut
+        if elapsed >= seconds - 1e-6:
+            return ut, elapsed, warp
+        now = time.monotonic()
+        if ut > last_ut + 1e-9:
+            last_ut = ut
+            stalled_since = now
+        elif now - stalled_since > STALL_S:
+            raise AstraError(
+                f"the sim stopped advancing {STALL_S:g} s into the slice (UT still {start_ut:.1f})",
+                "the game is paused or cannot unpause: check ASTRA_PAUSE_STYLE, and that the bridge "
+                "and KSP's pause menu are not fighting over the pause (POST /mj-status is not needed; "
+                "GET /pause reports paused and pauseMenuOpen)",
+            )
+        warp = _warp(k)
+        remaining = seconds - elapsed
+        # Under warp one poll can cover many game seconds, so aim the sleep at what is left.
+        nap = min(poll_s, remaining / warp) if warp > 1 else poll_s
+        time.sleep(max(nap, MIN_POLL_S))
+
+def step(seconds: float = 10.0, *, pause: bool = True, conn: Any = None, poll_s: float = POLL_S) -> dict[str, Any]:
+    """Let the game run for ``seconds`` of **game** time, then stop it and read the ship.
 
     ``pause=False`` leaves the sim running for a slice that is already known to be safe.
     The metrics come back with the reply, so the next slice can be chosen without another call.
@@ -51,19 +96,39 @@ def step(seconds: float = 10.0, *, pause: bool = True, conn: Any = None) -> dict
         raise ValueError(f"seconds must be inside (0, {MAX_STEP_S:g}], got {seconds:g}")
     k = conn or ksp()
     k.require_flight()
-    if k.paused:
+    if k.pause_style == "none":
+        raise AstraError(
+            "astra step cannot run with ASTRA_PAUSE_STYLE=none: it has to resume the sim and stop it "
+            "again, and that policy forbids touching the pause",
+            "set ASTRA_PAUSE_STYLE=silent (no menu, ESC does nothing) or menu (KSP's own pause menu)",
+        )
+    resumed = bool(k.paused)
+    if resumed:
         k.set_paused(False)
+    warp = _warp(k)
+    # A slice cannot be finer than one poll: at 1000x the shortest poll already covers 20 game seconds, so a
+    # five-second slice would be reported as twenty and quietly overshoot whatever it aimed at.
+    if warp * MIN_POLL_S > seconds * MAX_OVERSHOOT:
+        if resumed and pause:
+            k.set_paused(True)
+        raise AstraError(
+            f"time warp {warp}x is too coarse for a {seconds:g} s slice: one poll already covers "
+            f"{warp * MIN_POLL_S:g} game seconds",
+            "drop the warp first (fly_warp, or space_center.rails_warp_factor = 0), or ask for a longer slice",
+        )
     started = time.monotonic()
     try:
-        time.sleep(seconds)
+        ut, game_s, warp = _advance(k, seconds, float(poll_s))
     finally:
-        if pause:
+        if pause and (resumed or not k.paused):
             k.set_paused(True)
     m = probe().read()
     return {
         "slept_s": round(time.monotonic() - started, 2),
+        "game_s": round(game_s, 2),
+        "warp": warp,
         "paused": k.paused,
-        "ut": m.get("ut"),
+        "ut": ut,
         "state": {name: m.get(name) for name in ROW_FIELDS},
     }
 
@@ -80,7 +145,8 @@ def format_line(result: dict[str, Any], index: int = 0) -> str:
     """One line per slice: enough to decide the next one at a glance."""
     s = result.get("state") or {}
     parts = [
-        f"#{index + 1} t+{result.get('slept_s', 0):5.1f}s ut {_num(result.get('ut'), 10).strip():>10}",
+        f"#{index + 1} +{result.get('game_s', 0):5.1f}s game/{result.get('slept_s', 0):5.1f}s wall",
+        f"ut {_num(result.get('ut'), 10).strip():>10}",
         f"alt {_km(s.get('altitude'))} km",
         f"sfc {_km(s.get('surface_altitude'))} km",
         f"v {_num(s.get('speed'))}",
@@ -90,6 +156,9 @@ def format_line(result: dict[str, Any], index: int = 0) -> str:
         f"e {_num(s.get('eccentricity'), 5)}",
         f"st {s.get('stage', '?')}",
     ]
+    warp = result.get("warp")
+    if isinstance(warp, int) and warp > 1:
+        parts.append(f"warp {warp}x")
     mass = s.get("mass")
     if isinstance(mass, (int, float)) and mass == mass:
         parts.append(f"{mass / 1000:6.2f} t")

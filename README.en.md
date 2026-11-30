@@ -131,11 +131,15 @@ There are two ways to use the same tool set.
   ```
 
   `astra step` is the decision boundary for flying by hand: run the game for a fixed number of
-  seconds (default 10), stop it again, and print one line — altitude, vertical speed, apsides,
-  stage, mass, throttle. The next slice is chosen from that line. `--no-pause` keeps the sim
-  running for a stretch already known to be safe; `--json` is for scripts. It exists because
-  handing a long burn to an executor that only stops when its trigger fires, without reading the
-  orbit in between, is how a 68 km ellipse once became an escape trajectory.
+  **game** seconds (default 10, measured as UT, not wall-clock), stop it again, and print one line —
+  altitude, vertical speed, apsides, stage, mass, throttle. The next slice is chosen from that line.
+  Under time warp it shortens the poll and, when the warp is so coarse that a slice cannot be cut
+  that fine, it refuses instead of pretending. `--no-pause` keeps the sim running for a stretch
+  already known to be safe; `--json` is for scripts. `--repeat N` is a **batch**: N slices in one
+  call with no chance to decide in between, so repeat the command for real per-slice decisions.
+  It refuses to run under `ASTRA_PAUSE_STYLE=none`, since handing the pause back is the whole point.
+  It exists because handing a long burn to an executor that only stops when its trigger fires,
+  without reading the orbit in between, is how a 68 km ellipse once became an escape trajectory.
 
 `astra tools -v` prints every tool. [`docs/TOOLS.md`](docs/TOOLS.md) is the same reference;
 [`AGENTS.md`](AGENTS.md) shows how to register the server in other MCP clients.

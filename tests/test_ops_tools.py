@@ -1787,6 +1787,30 @@ def test_mj_watch_note_when_an_interlock_ends_it_early(k, monkeypatch):
     assert "mj_abort(['landing'])" in out["watch"]["note"]
 
 
+def test_mj_land_deploys_the_gear_itself_because_mechjeb_did_not(k):
+    v = fly_vessel(k, Vessel("Lander"))
+    v.control.gear = False
+    k.bridge.replies[("GET", "/mj-status")] = {"hasCore": True, "modules": {"landing": {"enabled": True}}}
+    k.bridge.replies[("POST", "/mj-land")] = {"landing": True}
+
+    out = call("mj_land", targeted=False, touchdown_speed_mps=1.5, deploy_gears=True, deploy_chutes=False, watch=False)
+
+    assert v.control.gear is True, "a flown descent came down with the legs stowed; the switch is thrown here now"
+    assert out["gears"] == {"requested": True, "deployed": True}
+
+
+def test_mj_land_leaves_the_gear_alone_when_it_was_not_asked(k):
+    v = fly_vessel(k, Vessel("Lander"))
+    v.control.gear = False
+    k.bridge.replies[("GET", "/mj-status")] = {"hasCore": True, "modules": {"landing": {"enabled": True}}}
+    k.bridge.replies[("POST", "/mj-land")] = {"landing": True}
+
+    out = call("mj_land", targeted=False, touchdown_speed_mps=1.5, deploy_gears=False, deploy_chutes=False, watch=False)
+
+    assert v.control.gear is False
+    assert out["gears"] == {"requested": False, "deployed": None}
+
+
 def test_mj_rendezvous_names_a_repeated_target_by_persistent_id(k):
     v = fly_vessel(k, Vessel("Chaser"))
     station = Vessel("Station")

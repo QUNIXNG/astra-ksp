@@ -194,6 +194,15 @@ class KSP:
                 pass
         return bool(self.conn.krpc.paused)
 
+    @property
+    def pause_style(self) -> str:
+        """Which pause path this install is configured to use: silent, menu or none.
+
+        Callers that cannot work without the pause (``astra step``) check this instead of
+        discovering it through a ``set_paused`` that quietly did nothing.
+        """
+        return (CONFIG.pause_style or "menu").lower()
+
     def set_paused(self, value: bool, style: str | None = None) -> None:
         """Pause or resume the game, in the style the policy asks for.
 
@@ -203,7 +212,7 @@ class KSP:
         shows no menu — the view and camera stay usable, but ESC does nothing while paused that way, so
         only ASTRA can resume. ``none`` leaves the game alone.
         """
-        style = (style or CONFIG.pause_style or "menu").lower()
+        style = (style or self.pause_style).lower()
         if style == "none":
             return
         if self.paused is not None and bool(self.paused) == bool(value):

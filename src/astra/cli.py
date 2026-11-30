@@ -305,18 +305,33 @@ def cmd_bridge(ns: argparse.Namespace) -> int:
     return build_bridge(install=ns.action == "install")
 
 
+def _positive_int(text: str) -> int:
+    """argparse type for "at least once": --repeat 0 is a mistake, not a request for one slice."""
+    try:
+        value = int(text)
+    except ValueError:
+        raise argparse.ArgumentTypeError(f"expected a whole number, got {text!r}") from None
+    if value < 1:
+        raise argparse.ArgumentTypeError(f"expected 1 or more slices, got {value}")
+    return value
+
+
 def cmd_step(ns: argparse.Namespace) -> int:
     """Fly a stretch by slices: run, stop, print, let the caller choose the next slice."""
+    from astra.errors import AstraError
     from astra.stepper import format_line, step
 
     try:
-        for index in range(max(1, ns.repeat)):
+        for index in range(ns.repeat):
             result = step(ns.seconds, pause=not ns.no_pause)
             if ns.json:
-                print(json.dumps(result, ensure_ascii=False))
+                print(json.dumps(result, ensure_ascii=False), flush=True)
             else:
-                print(format_line(result, index))
+                print(format_line(result, index), flush=True)
     except ValueError as exc:
+        print(f"ERROR: {exc}", file=sys.stderr)
+        return 2
+    except AstraError as exc:
         print(f"ERROR: {exc}", file=sys.stderr)
         return 2
     return 0
@@ -381,8 +396,10 @@ def main(argv: list[str] | None = None) -> int:
         "step",
         help="run the game for N seconds, pause, print the ship (a decision boundary per slice)",
     )
-    s.add_argument("seconds", nargs="?", type=float, default=10.0, help="real seconds in one slice (default 10)")
-    s.add_argument("--repeat", type=int, default=1, help="print one line per slice, up to this many")
+    s.add_argument("seconds", nargs="?", type=float, default=10.0,
+                   help="game seconds in one slice (default 10), measured on UT, not on the clock")
+    s.add_argument("--repeat", type=_positive_int, default=1,
+                   help="print one line per slice, up to this many: a batch, with no decision between slices")
     s.add_argument("--no-pause", action="store_true", help="leave the game running after the slice")
     s.add_argument("--json", action="store_true", help="machine-readable output")
     s.set_defaults(func=cmd_step)

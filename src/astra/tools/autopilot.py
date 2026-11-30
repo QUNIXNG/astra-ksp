@@ -413,7 +413,9 @@ def mj_execute_node(
 def mj_land(
     targeted: Annotated[bool, Field(description="true: land at lat_deg/lon_deg; false: land wherever the trajectory leads.")],
     touchdown_speed_mps: Annotated[float, Field(description="Vertical speed at touchdown, m/s.")],
-    deploy_gears: Annotated[bool, Field(description="Let MechJeb deploy landing gear/legs before touchdown.")],
+    deploy_gears: Annotated[bool, Field(
+        description="Deploy landing gear/legs before touchdown. MechJeb is told as well, but it does not "
+                    "reliably act on it, so ASTRA deploys them itself and reports what the switch says.")],
     deploy_chutes: Annotated[bool, Field(description="Let MechJeb deploy parachutes (atmospheric bodies).")],
     watch: _WATCH,
     max_game_s: _MAX_GAME_S = None,
@@ -442,11 +444,22 @@ def mj_land(
     if facts["atmosphere_depth_m"] and facts["periapsis_alt_m"] > facts["atmosphere_depth_m"]:
         facts["note"] = "periapsis is above the atmosphere"
     _require_core(_status())
+    gears: dict[str, Any] = {"requested": deploy_gears, "deployed": None}
+    if deploy_gears:
+        # MechJeb is told to deploy gear, but a flown descent came down with the legs still stowed, so the
+        # switch is thrown here. It has to happen with the sim running: control writes apply on a physics tick.
+        was = _safe(lambda: bool(v.control.gear), False)
+        if not was:
+            with k.running():
+                v.control.gear = True
+        gears["deployed"] = _safe(lambda: bool(v.control.gear))
+        if gears["deployed"] is False:
+            gears["note"] = "the gear switch did not take: check the craft has legs and that the action group is free"
     reply = k.bridge.post("/mj-land", {"targeted": targeted, "lat": lat_deg if targeted else None,
                                        "lon": lon_deg if targeted else None, "touchdownSpeed": touchdown_speed_mps,
                                        "deployGears": deploy_gears, "deployChutes": deploy_chutes}, timeout=30.0)
     _require_engaged(reply, "landing")
-    out: dict[str, Any] = {"mechjeb": reply, "facts": facts}
+    out: dict[str, Any] = {"mechjeb": reply, "facts": facts, "gears": gears}
     result = _finish(out, "landing", watch, max_game_s, stop_when, interlocks, "mj_land")
     result["situation"] = _safe(lambda: enum_name(k.vessel().situation))
     return result
