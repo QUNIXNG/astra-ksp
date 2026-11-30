@@ -305,6 +305,23 @@ def cmd_bridge(ns: argparse.Namespace) -> int:
     return build_bridge(install=ns.action == "install")
 
 
+def cmd_step(ns: argparse.Namespace) -> int:
+    """Fly a stretch by slices: run, stop, print, let the caller choose the next slice."""
+    from astra.stepper import format_line, step
+
+    try:
+        for index in range(max(1, ns.repeat)):
+            result = step(ns.seconds, pause=not ns.no_pause)
+            if ns.json:
+                print(json.dumps(result, ensure_ascii=False))
+            else:
+                print(format_line(result, index))
+    except ValueError as exc:
+        print(f"ERROR: {exc}", file=sys.stderr)
+        return 2
+    return 0
+
+
 def main(argv: list[str] | None = None) -> int:
     if hasattr(sys.stdout, "reconfigure"):
         sys.stdout.reconfigure(encoding="utf-8")  # the Windows console is not UTF-8 by default
@@ -359,6 +376,16 @@ def main(argv: list[str] | None = None) -> int:
     s = sub.add_parser("bridge", help="build (and install) the KspAutomationBridge plugin")
     s.add_argument("action", choices=["build", "install"])
     s.set_defaults(func=cmd_bridge)
+
+    s = sub.add_parser(
+        "step",
+        help="run the game for N seconds, pause, print the ship (a decision boundary per slice)",
+    )
+    s.add_argument("seconds", nargs="?", type=float, default=10.0, help="real seconds in one slice (default 10)")
+    s.add_argument("--repeat", type=int, default=1, help="print one line per slice, up to this many")
+    s.add_argument("--no-pause", action="store_true", help="leave the game running after the slice")
+    s.add_argument("--json", action="store_true", help="machine-readable output")
+    s.set_defaults(func=cmd_step)
 
     ns = p.parse_args(argv)
     return ns.func(ns)

@@ -127,7 +127,15 @@ There are two ways to use the same tool set.
   ```bash
   .venv/Scripts/astra.exe serve --http
   .venv/Scripts/astra.exe call telemetry detail=brief
+  .venv/Scripts/astra.exe step 5 --repeat 12
   ```
+
+  `astra step` is the decision boundary for flying by hand: run the game for a fixed number of
+  seconds (default 10), stop it again, and print one line — altitude, vertical speed, apsides,
+  stage, mass, throttle. The next slice is chosen from that line. `--no-pause` keeps the sim
+  running for a stretch already known to be safe; `--json` is for scripts. It exists because
+  handing a long burn to an executor that only stops when its trigger fires, without reading the
+  orbit in between, is how a 68 km ellipse once became an escape trajectory.
 
 `astra tools -v` prints every tool. [`docs/TOOLS.md`](docs/TOOLS.md) is the same reference;
 [`AGENTS.md`](AGENTS.md) shows how to register the server in other MCP clients.

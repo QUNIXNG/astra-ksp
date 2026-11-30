@@ -124,7 +124,13 @@ Python 客户端会自动读取；其他本机工具得自己发 `Authorization:
   ```bash
   .venv/Scripts/astra.exe serve --http
   .venv/Scripts/astra.exe call telemetry detail=brief
+  .venv/Scripts/astra.exe step 5 --repeat 12
   ```
+
+  `astra step` 是手动飞时候的决策边界：让游戏跑固定秒数（默认 10）后立刻暂停，打印一行
+  高度、垂直速度、远/近点、级数、质量与油门，下一片烧多久由这一行决定。`--no-pause` 用于
+  已经确认安全的段，`--json` 给脚本读。它存在的理由很现实：把一次长烧交给一个“烧到条件满足
+  为止”的执行器、中途不看轨道，实测会把 68 km 的椭圆烧成逃逸轨道。
 
 `astra tools -v` 列出全部工具，参数说明见 [`docs/TOOLS.md`](docs/TOOLS.md)；
 在别的 MCP 客户端里注册服务的写法见 [`AGENTS.md`](AGENTS.md)。
