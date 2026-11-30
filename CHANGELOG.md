@@ -4,6 +4,28 @@ Newest first. Each release groups its entries under **Added**, **Breaking change
 **Fixed and improved** — scan the second one before upgrading, since it lists what an existing
 setup or a written prompt would have to change.
 
+## 2.6.2 — 2026-11-30
+
+No new tools, no bridge change. Two safety holes in `astra step` closed, and one sentence in the
+CHANGELOG that did not describe the code.
+
+### Fixed and improved
+
+- **读不到时间倍率就不再“当作 1 倍”。** 以前 `_warp` 的 `except` 分支返回 1，而轮询间隔是按
+  `剩余时间 / 倍率` 算的——倍率读不到时保护正好在最需要它的时侯失效，50 ms 一觉能推进几十秒。
+  现在两个属性都读不到就拒执行（带一句怎么自行降速的提示），只缺一个就用另一个，因为对应的
+  加速关着时两个都是 0/1。
+- **每片回报里加了 `overshoot_s`。** 轮询粒度决定了一片总会多走一点（加速下尤其），以前只在
+  `game_s` 里隐形体现；现在单列一个字段，超过 0.05 秒时那行末尾打 `+X.Xs over`，让你看清
+  “我说跑 5 秒、实际跑了 5.3 秒”。
+- **CHANGELOG 里“本来在跑的游戏不会被暂停”这句是错的，已划掉。** `pause` 为真时结尾一律暂停：
+  这一拍就是决策边界，拿着一张还在作废的读数无法决策。不想被打断用 `--no-pause`。
+
+### 真机 / 测试
+
+新加三条测试：两个倍率属性都读不到时拒执行且把暂停放回去、只缺一个时仍能用另一个、
+`overshoot_s` 与 `game_s` 对得上。
+
 ## 2.6.1 — 2026-11-30
 
 No new tools, no bridge change. This one undoes a wrong fix in 2.6.0 and adds one small helper.
@@ -48,7 +70,8 @@ the behaviour of two things that were quietly lying.
 - **一片里时钟不动就报错。** 以前遇到游戏没真正推进（暂停策略、加载、主线程卡住），`step` 会等满
   秒数后打一行看不出异常的数据；现在墙上 3 秒没有 UT 增量就抛 `the sim stopped advancing`。
 - **`step` 只把暂停放回它自己放开过的那次。** 对着一个本来在跑的游戏调用 `step`，不会再替你按下
-  暂停，与 `pause_between_commands` 的语义一致。
+  暂停，与 `pause_between_commands` 的语义一致。 ~~**这句写错了**：`pause` 为真时结尾一律暂停，
+  与代码和测试一致，见 2.6.2。~~
 
 ## 2.5.0 — 2026-11-30
 

@@ -50,15 +50,29 @@ ROW_FIELDS = (
 
 
 def _warp(k: Any) -> int:
-    """The current time-warp factor; 1 when warping is off or cannot be read."""
-    try:
-        return max(1, int(k.sc.rails_warp_factor), int(k.sc.physics_warp_factor))
-    except Exception:  # noqa: BLE001 - a missing warp stream must not fail a slice
-        return 1
+    """The current time-warp factor.
+
+    Unreadable is refused, not assumed to be 1: the whole point of aiming the poll at `remaining / warp` is
+    that a 50 ms nap under warp covers many game seconds, so guessing 1x turns the guard off exactly when it
+    matters. Either attribute alone is enough — they are both 0/1 when the corresponding warp is off.
+    """
+    read: list[int] = []
+    for attr in ("rails_warp_factor", "physics_warp_factor"):
+        try:
+            read.append(int(getattr(k.sc, attr)))
+        except Exception:  # noqa: BLE001 - try the other one before giving up
+            continue
+    if not read:
+        raise AstraError(
+            "cannot read the time-warp factor, so a slice cannot be sized safely",
+            "this is refused rather than assumed to be 1x: drop the warp yourself (space_center.rails_warp_factor "
+            "= 0) or check that kRPC still answers /state, then step again",
+        )
+    return max(1, *read)
 
 
-def _advance(k: Any, seconds: float, poll_s: float) -> tuple[float, float, int]:
-    """Run until UT has advanced ``seconds``; returns (ut, game_s, warp seen)."""
+def _advance(k: Any, seconds: float, poll_s: float) -> tuple[float, float, int, float]:
+    """Run until UT has advanced ``seconds``; returns (ut, game_s, warp seen, overshoot_s)."""
     start_ut = float(k.sc.ut)
     stalled_since = time.monotonic()
     last_ut = start_ut
@@ -67,7 +81,7 @@ def _advance(k: Any, seconds: float, poll_s: float) -> tuple[float, float, int]:
         ut = float(k.sc.ut)
         elapsed = ut - start_ut
         if elapsed >= seconds - 1e-6:
-            return ut, elapsed, warp
+            return ut, elapsed, warp, elapsed - seconds
         now = time.monotonic()
         if ut > last_ut + 1e-9:
             last_ut = ut
@@ -88,7 +102,9 @@ def _advance(k: Any, seconds: float, poll_s: float) -> tuple[float, float, int]:
 def step(seconds: float = 10.0, *, pause: bool = True, conn: Any = None, poll_s: float = POLL_S) -> dict[str, Any]:
     """Let the game run for ``seconds`` of **game** time, then stop it and read the ship.
 
-    ``pause=False`` leaves the sim running for a slice that is already known to be safe.
+    ``pause=False`` leaves the sim running for a slice that is already known to be safe. With
+    ``pause=True`` the game is **always** paused when this returns, whether or not it was running before: a
+    slice that ended with the clock moving is useless as a decision boundary.
     The metrics come back with the reply, so the next slice can be chosen without another call.
     """
     seconds = float(seconds)
@@ -103,22 +119,22 @@ def step(seconds: float = 10.0, *, pause: bool = True, conn: Any = None, poll_s:
             "set ASTRA_PAUSE_STYLE=silent (no menu, ESC does nothing) or menu (KSP's own pause menu)",
         )
     resumed = bool(k.paused)
-    if resumed:
-        k.set_paused(False)
+    # Read the warp *before* letting go of the pause: if it cannot be read, the slice is never started and the
+    # game stays exactly as it was found. Reading it after unpausing leaves a running sim behind every raise.
     warp = _warp(k)
     # A slice cannot be finer than one poll: at 1000x the shortest poll already covers 20 game seconds, so a
     # five-second slice would be reported as twenty and quietly overshoot whatever it aimed at.
     if warp * MIN_POLL_S > seconds * MAX_OVERSHOOT:
-        if resumed and pause:
-            k.set_paused(True)
         raise AstraError(
             f"time warp {warp}x is too coarse for a {seconds:g} s slice: one poll already covers "
             f"{warp * MIN_POLL_S:g} game seconds",
             "drop the warp first (fly_warp, or space_center.rails_warp_factor = 0), or ask for a longer slice",
         )
+    if resumed:
+        k.set_paused(False)
     started = time.monotonic()
     try:
-        ut, game_s, warp = _advance(k, seconds, float(poll_s))
+        ut, game_s, warp, overshoot = _advance(k, seconds, float(poll_s))
     finally:
         if pause and (resumed or not k.paused):
             k.set_paused(True)
@@ -126,6 +142,7 @@ def step(seconds: float = 10.0, *, pause: bool = True, conn: Any = None, poll_s:
     return {
         "slept_s": round(time.monotonic() - started, 2),
         "game_s": round(game_s, 2),
+        "overshoot_s": round(overshoot, 2),
         "warp": warp,
         "paused": k.paused,
         "ut": ut,
@@ -159,6 +176,9 @@ def format_line(result: dict[str, Any], index: int = 0) -> str:
     warp = result.get("warp")
     if isinstance(warp, int) and warp > 1:
         parts.append(f"warp {warp}x")
+    over = result.get("overshoot_s")
+    if isinstance(over, (int, float)) and over > 0.05:
+        parts.append(f"+{over:.1f}s over")
     mass = s.get("mass")
     if isinstance(mass, (int, float)) and mass == mass:
         parts.append(f"{mass / 1000:6.2f} t")

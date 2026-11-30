@@ -116,7 +116,8 @@ def test_a_warp_too_coarse_to_slice_is_refused_rather_than_reported_as_a_long_sl
         step(5, conn=conn)
 
     assert "too coarse" in str(excinfo.value) and "1000x" in str(excinfo.value)
-    assert conn.pause_calls == [False, True], "it puts the pause back before refusing"
+    assert conn.pause_calls == [], "the pause is never released for a slice that will not run"
+    assert conn.paused is True
     assert clock.sleeps == [], "nothing is advanced"
 
 
@@ -152,7 +153,60 @@ def test_a_sim_that_was_already_running_is_not_paused_on_the_way_in(clock):
 
     step(3, conn=conn)
 
-    assert conn.pause_calls == [True], "only the pause at the end"
+    assert conn.pause_calls == [True], "only the pause at the end — that is the decision boundary"
+    assert conn.paused is True
+
+
+def test_an_unreadable_warp_is_refused_instead_of_assumed_to_be_one_x(clock):
+    """Guessing 1x turns the poll guard off exactly when the game is running fast."""
+    conn = _FakeConn(clock=clock)
+
+    class _Blind:
+        @property
+        def rails_warp_factor(self):
+            raise RuntimeError("kRPC stream dropped")
+
+        @property
+        def physics_warp_factor(self):
+            raise RuntimeError("kRPC stream dropped")
+
+        ut = clock.ut
+
+    conn.sc = _Blind()
+    with pytest.raises(AstraError) as excinfo:
+        step(5, conn=conn)
+
+    assert "time-warp factor" in str(excinfo.value)
+    assert conn.pause_calls == [], "the game was never unpaused, so nothing has to be put back"
+    assert conn.paused is True
+
+
+def test_one_readable_warp_attribute_is_enough(clock):
+    conn = _FakeConn(clock=clock)
+
+    class _HalfBlind:
+        rails_warp_factor = 4
+        ut = clock.ut
+
+        @property
+        def physics_warp_factor(self):
+            raise RuntimeError("physics warp stream missing")
+
+    conn.sc = _HalfBlind()
+
+    assert stepper._warp(conn) == 4
+
+
+def test_the_overshoot_of_a_coarse_poll_is_reported_not_hidden(clock):
+    """A poll at warp advances more than asked; the line has to say so, not round it away."""
+    clock.rails_warp_factor = 4
+    conn = _FakeConn(clock=clock)
+
+    result = step(5, conn=conn)
+
+    assert result["overshoot_s"] >= 0.0
+    assert result["game_s"] == pytest.approx(5 + result["overshoot_s"], abs=0.01)
+    assert "over" in format_line(result) or result["overshoot_s"] <= 0.05
 
 
 def test_pause_style_none_is_refused_instead_of_silently_not_stepping(clock):
