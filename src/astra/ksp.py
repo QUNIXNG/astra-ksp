@@ -274,6 +274,15 @@ class KSP:
             if was_paused:
                 self.set_paused(True)
 
+    def tick(self, seconds: float) -> None:
+        """Advance the sim for `seconds` of wall time and put the pause back afterwards.
+
+        Deploy animations, staging and control writes need physics frames: a paused game never gets
+        there, and a pause in the middle of an animation leaves it where it stopped.
+        """
+        with self.running(settle_s=seconds):
+            pass
+
     # -- streams ------------------------------------------------------------------------------
 
     def stream(self, key: str, fn: Callable, *args: Any) -> Any:

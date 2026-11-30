@@ -915,7 +915,7 @@ watching, the default impact interlock trips during MechJeb's braking burn unles
 |---|---|---|
 | `targeted` | yes | true: land at lat_deg/lon_deg; false: land wherever the trajectory leads. |
 | `touchdown_speed_mps` | yes | Vertical speed at touchdown, m/s. |
-| `deploy_gears` | yes | Deploy landing gear/legs before touchdown. MechJeb is told as well, but it does not reliably act on it, so ASTRA deploys them itself and reports what the switch says. |
+| `deploy_gears` | yes | Deploy landing gear/legs before touchdown. MechJeb is told as well and does lower them itself; ASTRA reads every leg's real state and only toggles the ones still stowed. |
 | `deploy_chutes` | yes | Let MechJeb deploy parachutes (atmospheric bodies). |
 | `watch` | yes | true: run game time now (hands-off, interlocks active) until MechJeb reports this autopilot idle, a stop_when trigger fires, an interlock trips, or max_game_s passes. false: return right away with the game paused. |
 | `max_game_s` | no | Required when watching: the most game seconds to watch, from your own estimate of how long the maneuver takes plus margin. |

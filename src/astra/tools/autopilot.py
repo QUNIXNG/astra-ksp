@@ -15,6 +15,7 @@ from pydantic import Field
 
 from astra.errors import AstraError, BridgeError, NotConnected
 from astra.ksp import ksp
+from astra.legs import deploy_legs
 from astra.registry import tool
 from astra.tools.control import node_info
 from astra.tools.game import reset_links
@@ -414,8 +415,8 @@ def mj_land(
     targeted: Annotated[bool, Field(description="true: land at lat_deg/lon_deg; false: land wherever the trajectory leads.")],
     touchdown_speed_mps: Annotated[float, Field(description="Vertical speed at touchdown, m/s.")],
     deploy_gears: Annotated[bool, Field(
-        description="Deploy landing gear/legs before touchdown. MechJeb is told as well, but it does not "
-                    "reliably act on it, so ASTRA deploys them itself and reports what the switch says.")],
+        description="Deploy landing gear/legs before touchdown. MechJeb is told as well and does lower them "
+                    "itself; ASTRA reads every leg's real state and only toggles the ones still stowed.")],
     deploy_chutes: Annotated[bool, Field(description="Let MechJeb deploy parachutes (atmospheric bodies).")],
     watch: _WATCH,
     max_game_s: _MAX_GAME_S = None,
@@ -446,15 +447,16 @@ def mj_land(
     _require_core(_status())
     gears: dict[str, Any] = {"requested": deploy_gears, "deployed": None}
     if deploy_gears:
-        # MechJeb is told to deploy gear, but a flown descent came down with the legs still stowed, so the
-        # switch is thrown here. It has to happen with the sim running: control writes apply on a physics tick.
-        was = _safe(lambda: bool(v.control.gear), False)
-        if not was:
-            with k.running():
-                v.control.gear = True
-        gears["deployed"] = _safe(lambda: bool(v.control.gear))
-        if gears["deployed"] is False:
-            gears["note"] = "the gear switch did not take: check the craft has legs and that the action group is free"
+        # MechJeb lowers the legs on its own, and `control.gear` cannot be used to check or force them: it is
+        # the action-group switch, reads False with all four legs out, and toggling it on deployed legs
+        # retracts them. So read each leg's own state and toggle the set once if any leg is stowed.
+        with k.running():
+            gears.update(deploy_legs(v, tick=k.tick))
+        gears["deployed"] = gears["down"]
+        if gears["legs"] == 0:
+            gears["note"] = "the craft has no landing legs; deploy_gears did nothing"
+        elif gears["stowed"]:
+            gears["note"] = "legs still stowed after the toggle: " + ", ".join(gears["stowed"][:4])
     reply = k.bridge.post("/mj-land", {"targeted": targeted, "lat": lat_deg if targeted else None,
                                        "lon": lon_deg if targeted else None, "touchdownSpeed": touchdown_speed_mps,
                                        "deployGears": deploy_gears, "deployChutes": deploy_chutes}, timeout=30.0)

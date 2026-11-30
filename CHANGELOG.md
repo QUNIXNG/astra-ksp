@@ -4,6 +4,24 @@ Newest first. Each release groups its entries under **Added**, **Breaking change
 **Fixed and improved** — scan the second one before upgrading, since it lists what an existing
 setup or a written prompt would have to change.
 
+## 2.6.1 — 2026-11-30
+
+No new tools, no bridge change. This one undoes a wrong fix in 2.6.0 and adds one small helper.
+
+### Fixed and improved
+
+- **起落架那段写错了两处，这里的 2.6.0 条目已修正。** 实测结论：MechJeb 自己会放腿（它的面板上
+  「展开着陆架」勾着时），`Control.gear` 是**起落架动作组的开关**，四条腿全是 `Deployed` 时它照样读
+  `False`——所以 2.6.0 里“MJ 不放腿”的结论是误读，而在交权前把 `control.gear` 推上去更糟：作用在
+  已经展开的腿上等于发退回指令。
+- **`mj_land` 的 `deploy_gears` 改成读每条腿自己的状态再动。** 新增 `src/astra/legs.py`：腿的真实
+  状态取自 `ModuleWheelDeployment` 的 `stateString`（`Deployed` / `Retracted` / `Deploying...`），
+  回复里的 `gears` 现在是 `{requested, leg, down, toggled, stowed}`。全部已展开时**一次也不拨**。
+- **四条腿只拨一次。** 它们同属一个动作组，逐条拨“未展开的腿”会先把全组展开、再把全组收回（实测）。
+- **动画要等完。** `Deploying...` 期间暂停会让动画回滚，所以 `deploy_legs(v, tick=k.tick)` 在模拟
+  持续运行下轮询到状态稳定（`KSP.tick(seconds)` 是本轮新加的小助手）。真机双向验证：展开 → 2.4 s
+  → 收起，再拨 → 4.4 s → 展开。
+
 ## 2.6.0 — 2026-11-30
 
 No new tools and no bridge change: 77 tools in 9 groups, the C# is untouched at 2.2.0. What changed is
@@ -21,10 +39,10 @@ the behaviour of two things that were quietly lying.
 
 ### Fixed and improved
 
-- **`mj_land` 的 `deploy_gears` 现在真的放起落架。** 参数一直是传给 MechJeb 的，但实测一趟动力下降
-  全程 `control.gear == False`，4 条腿一直收着落地。现在 ASTRA 自己在交权前把开关推上去，并在回复
-  里报 `gears: {requested, deployed}`；开关没生效时给 `note` 提示查腿和动作组。参数说明也改成不再
-  暗示 MechJeb 包办。
+- **`mj_land` 的 `deploy_gears` 现在真的放起落架。** ~~参数一直是传给 MechJeb 的，但实测一趟动力下降
+  全程 `control.gear == False`，4 条腿一直收着落地。~~ **本条结论是错的，见 2.6.1**：`control.gear`
+  是动作组开关，腿展开时它也是 `False`；MechJeb 自己会放腿。2.6.0 里“ASTRA 把开关推上去”的做法在
+  已展开的腿上等于发退回，2.6.1 改为读每条腿的 `stateString` 并在需要时才拨。
 - **`--repeat` 不再被误读成“每片一次决策”。** help 写成 `a batch, with no decision between slices`；
   `--repeat 0`、负数现在被拒，不再被 `max(1, …)` 悄悄改成一次。
 - **一片里时钟不动就报错。** 以前遇到游戏没真正推进（暂停策略、加载、主线程卡住），`step` 会等满
@@ -52,7 +70,9 @@ C# did not change, so an existing install keeps its dll and needs nothing rebuil
 - **发布清单把“MJ 重编后能不能用”从冒烟测试升成了验收飞行。** `mj_status` 加一次 `mj_plan` 空跑
   只能证明桥接加载得起来；步骤 4 现在要求把三件飞控工具各飞一次，并写清两个读起来像故障的正常
   行为——`mj_ascent` 的圆化稳定停在 96 × 64.6 km 附近、它在等自己的节点时 `throttle` 读 0.00——
-  再加上 `mj_land` 即便传了 `deploy_gears=true` 也不放腿（要用 `control.gear = true` 自己放）。
+  再加上 ~~`mj_land` 即便传了 `deploy_gears=true` 也不放腿（要用 `control.gear = true` 自己放）~~
+  ——**这句是误读，2026-11-30 实测更正：MechJeb 自己会放腿，`control.gear` 只是动作组开关，
+  腿展开时也读 `False`。**
   同时写明着陆器推重比下限 1.5：一台按整船重量配的发动机只有 0.7，实测以 200 m/s 砸地。
 
 ## 2.4.1 — 2026-11-29

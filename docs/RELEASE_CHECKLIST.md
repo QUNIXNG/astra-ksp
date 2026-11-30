@@ -80,8 +80,11 @@ they fail in ways `mj_status` cannot show:
    node when the remaining Δv is spent. Keep `autowarp` off below ~70 km — KSP refuses to warp
    there and the executor sits in `INITIAL_WARP` waiting for a time that never comes.
 3. `mj_land` on a powered descent: expect a self-planned ignition, throttle closing with altitude
-   and a touchdown near `touchdown_speed_mps`. It does **not** deploy legs even with
-   `deploy_gears=true`; set `vessel.control.gear = true` yourself before touchdown.
+   and a touchdown near `touchdown_speed_mps`. It deploys the legs itself when its own
+   `展开着陆架` toggle is on — do **not** use `vessel.control.gear` to check that: it is the gear
+   action-group switch and reads `False` with all four legs `Deployed` (measured). Read
+   `ModuleWheelDeployment.stateString` per leg instead, which is what `mj_land` reports back in
+   `gears`, and never toggle deployed legs: one toggle drives the whole set and retracts it.
 
 A craft without the TWR cannot test any of this: the lander needs TWR ≥ 1.5 at touchdown mass (a
 single engine rated for the full stack's weight gives 0.7 and lands at 200 m/s).

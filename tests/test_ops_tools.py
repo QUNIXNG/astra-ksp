@@ -423,6 +423,7 @@ class FakeKSP:
         self.bridge = FakeBridge()
         self._scene = "flight"
         self.paused = True
+        self.ticks = []
         self.pause_log = []
 
     def scene(self):
@@ -452,9 +453,14 @@ class FakeKSP:
             self.set_paused(False)
         try:
             yield
+            if settle_s > 0:
+                self.ticks.append(settle_s)
         finally:
             if was_paused:
                 self.set_paused(True)
+
+    def tick(self, seconds):
+        self.ticks.append(seconds)
 
 
 @pytest.fixture
@@ -465,6 +471,46 @@ def k(monkeypatch):
     monkeypatch.setattr(game, "_krpc_up", lambda: True)
     monkeypatch.setattr(game.time, "sleep", lambda s: None)
     return fake
+
+
+class _LegField:
+    def __init__(self, value):
+        self.name = "stateString"
+        self.value = value
+
+
+class _LegEvent:
+    """Legs share one action group, so one toggle moves the whole set - as measured in game."""
+
+    def __init__(self, group):
+        self.name = "EventToggle"
+        self._group = group
+        self.toggled = 0
+
+    def trigger(self):
+        self.toggled += 1
+        for field in self._group:
+            field.value = "Deployed"
+
+
+class _LegModule:
+    def __init__(self, field, group):
+        self.name = "ModuleWheelDeployment"
+        self.field_list = [field]
+        self.event_list = [_LegEvent(group)]
+
+
+def _leg(vessel, name, state):
+    """Add a leg reporting `state` and hand back its toggle event, so a test can see whether it fired."""
+    group = getattr(vessel, "_leg_group", None)
+    if group is None:
+        group = vessel._leg_group = []
+    field = _LegField(state)
+    group.append(field)
+    part = Part(name)
+    part.modules = [_LegModule(field, group)]
+    vessel._parts.append(part)
+    return part.modules[0].event_list[0]
 
 
 def fly_vessel(k, vessel):
@@ -1787,28 +1833,43 @@ def test_mj_watch_note_when_an_interlock_ends_it_early(k, monkeypatch):
     assert "mj_abort(['landing'])" in out["watch"]["note"]
 
 
-def test_mj_land_deploys_the_gear_itself_because_mechjeb_did_not(k):
+def test_mj_land_deploys_only_the_legs_that_are_stowed(k):
     v = fly_vessel(k, Vessel("Lander"))
     v.control.gear = False
+    out_leg = _leg(v, "landingLeg1-2", "Retracted")
+    in_leg = _leg(v, "landingLeg1-2", "Deployed")
     k.bridge.replies[("GET", "/mj-status")] = {"hasCore": True, "modules": {"landing": {"enabled": True}}}
     k.bridge.replies[("POST", "/mj-land")] = {"landing": True}
 
     out = call("mj_land", targeted=False, touchdown_speed_mps=1.5, deploy_gears=True, deploy_chutes=False, watch=False)
 
-    assert v.control.gear is True, "a flown descent came down with the legs stowed; the switch is thrown here now"
-    assert out["gears"] == {"requested": True, "deployed": True}
+    assert out_leg.toggled == 1, "the stowed leg is toggled"
+    assert in_leg.toggled == 0, "a leg MechJeb already lowered is left alone"
+    assert out["gears"]["legs"] == 2 and out["gears"]["deployed"] == 2
+    assert v.control.gear is False, "the gear action group is not the legs and must not be shown"
 
 
 def test_mj_land_leaves_the_gear_alone_when_it_was_not_asked(k):
     v = fly_vessel(k, Vessel("Lander"))
-    v.control.gear = False
+    leg = _leg(v, "landingLeg1-2", "Retracted")
     k.bridge.replies[("GET", "/mj-status")] = {"hasCore": True, "modules": {"landing": {"enabled": True}}}
     k.bridge.replies[("POST", "/mj-land")] = {"landing": True}
 
     out = call("mj_land", targeted=False, touchdown_speed_mps=1.5, deploy_gears=False, deploy_chutes=False, watch=False)
 
-    assert v.control.gear is False
+    assert leg.toggled == 0
     assert out["gears"] == {"requested": False, "deployed": None}
+
+
+def test_mj_land_says_so_when_there_are_no_legs_to_deploy(k):
+    fly_vessel(k, Vessel("Lander"))
+    k.bridge.replies[("GET", "/mj-status")] = {"hasCore": True, "modules": {"landing": {"enabled": True}}}
+    k.bridge.replies[("POST", "/mj-land")] = {"landing": True}
+
+    out = call("mj_land", targeted=False, touchdown_speed_mps=1.5, deploy_gears=True, deploy_chutes=False, watch=False)
+
+    assert out["gears"]["legs"] == 0
+    assert "no landing legs" in out["gears"]["note"]
 
 
 def test_mj_rendezvous_names_a_repeated_target_by_persistent_id(k):
