@@ -4,6 +4,29 @@ Newest first. Each release groups its entries under **Added**, **Breaking change
 **Fixed and improved** — scan the second one before upgrading, since it lists what an existing
 setup or a written prompt would have to change.
 
+## 2.5.0 — 2026-11-30
+
+No tool changes: 77 tools in 9 groups before and after, and the bridge is untouched at 2.2.0 — the
+C# did not change, so an existing install keeps its dll and needs nothing rebuilt.
+
+### Added
+
+- **`astra step` 把手动飞行切成决策点。** 以前手动飞一段只能靠一个一次性脚本，`sleep` 固定的秒数
+  再打印轨道；更糟的用法是交给一个“烧到条件满足为止”的执行器、中途不看轨道。实测后者把一个
+  68 km 的椭圆烧成了逃逸轨道（`periapsis >= 78000` 在连续 prograde 加速时永远不会触发，远点先
+  到无穷大）。现在 `astra step [秒数]` 让游戏只跑一片（默认 10 秒）就立刻暂停，打印一行——高度、
+  地面高度、速度、垂直速度、远/近点、偏心率、级数、质量、油门、状态。读数随回复一起返回，下一
+  片烧多久由这一行决定，不用再发一次读数请求。`--repeat` 每片一行，`--no-pause` 用于已经确认安全
+  的一段，`--json` 给脚本读。指标取自 `telemetry` 自己的 `probe()`，两个入口的数字口径一致。
+
+### Fixed and improved
+
+- **发布清单把“MJ 重编后能不能用”从冒烟测试升成了验收飞行。** `mj_status` 加一次 `mj_plan` 空跑
+  只能证明桥接加载得起来；步骤 4 现在要求把三件飞控工具各飞一次，并写清两个读起来像故障的正常
+  行为——`mj_ascent` 的圆化稳定停在 96 × 64.6 km 附近、它在等自己的节点时 `throttle` 读 0.00——
+  再加上 `mj_land` 即便传了 `deploy_gears=true` 也不放腿（要用 `control.gear = true` 自己放）。
+  同时写明着陆器推重比下限 1.5：一台按整船重量配的发动机只有 0.7，实测以 200 m/s 砸地。
+
 ## 2.4.1 — 2026-11-29
 
 No tool changes: 77 tools in 9 groups. This is the install path and the test gate catching up with
