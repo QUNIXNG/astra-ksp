@@ -81,7 +81,10 @@ def fly_until(
     overheating, impact risk, loss of control, low power) and on max_game_s / max_real_s. When it
     returns, the game is paused. The result has stopped_by (why), events, stages_fired, a compact trace
     (rows ordered as trace_fields; t is game seconds since start), the final state, and control state.
-    Fly in segments you can reason about, and re-plan from the result each time.
+    Fly in segments you can reason about, and re-plan from the result each time. If a timeout
+    leaves a metric trigger unsatisfied, stopped_by.criterion_hints explains each one: whether the
+    metric diverged to infinity, moved away, stalled, or would need far more game time at the
+    observed rate — treat that as re-plan advice, not a reason to extend the timeout.
     """
     return fly(until=until, throttle=throttle, attitude=attitude, auto_stage=auto_stage,
                interlocks=interlocks, max_game_s=max_game_s, max_real_s=max_real_s,

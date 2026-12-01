@@ -20,7 +20,7 @@ from astra.ksp import decouple_stage_parts, ksp, stage_parts
 from astra.reflex.context import Ctx
 from astra.reflex.events import EventDetector, merge_interlocks
 from astra.reflex.laws import AttitudeLaw, ThrottleLaw, parse_attitude, parse_throttle
-from astra.reflex.triggers import parse_until
+from astra.reflex.triggers import TriggerWatch, parse_until
 from astra.telemetry import probe
 
 TICK_S = 0.05              # 20 Hz：默认控制律周期
@@ -213,6 +213,7 @@ def fly(*, until: list[dict] | None = None, throttle: Any = "keep", attitude: An
     k = ksp()
     k.require_flight()
     triggers = parse_until(until)
+    watch = TriggerWatch(triggers)
     tlaw = throttle_law or (parse_throttle("keep") if hands_off else parse_throttle(throttle))
     alaw = attitude_law or (parse_attitude("keep") if hands_off else parse_attitude(attitude))
     stager = AutoStage(None if hands_off else auto_stage)
@@ -307,6 +308,7 @@ def fly(*, until: list[dict] | None = None, throttle: Any = "keep", attitude: An
 
             prev_m, last_m = last_m, m
             samples.append({"t": game_s, **{f: m.get(f) for f in TRACE_FIELDS[1:]}})
+            watch.note(m)
 
             # Stop conditions, most specific first.
             if _stop_requested():
@@ -343,6 +345,9 @@ def fly(*, until: list[dict] | None = None, throttle: Any = "keep", attitude: An
                 break
             if max_game_s is not None and game_s >= max_game_s:
                 stopped_by = {"kind": "timeout", "detail": f"max_game_s {max_game_s:g} reached"}
+                hints = watch.hints(game_s)
+                if hints:
+                    stopped_by["criterion_hints"] = hints
                 break
             if time.monotonic() - wall0 >= max_real_s:
                 stopped_by = {"kind": "timeout",

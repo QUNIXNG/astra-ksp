@@ -267,9 +267,22 @@ def test_trigger_stops_climb(rig):
     rep = engine_mod.fly(until=[{"metric": "altitude", "op": ">=", "value": 500}], throttle=1.0,
                          attitude="keep", max_game_s=200)
     assert rep["stopped_by"]["kind"] == "trigger"
+    assert "criterion_hints" not in rep["stopped_by"]
     assert 500 <= sim.alt < 600
     assert rep["paused"] is True and k.paused is True
     assert rep["trace"] and rep["trace_fields"][0] == "t"
+
+
+def test_timeout_explains_unreachable_criterion(rig):
+    """事故 5.1 的守卫：判据追不上时超时回报里给出 criterion_hints，而不是只报 timeout。"""
+    sim, _ = rig([_Stage(4000, 1000, 150000)])
+    rep = engine_mod.fly(until=[{"metric": "altitude", "op": ">=", "value": 1e9}], throttle=1.0,
+                         attitude="keep", max_game_s=20)
+    sb = rep["stopped_by"]
+    assert sb["kind"] == "timeout"
+    hints = sb["criterion_hints"]
+    assert hints and hints[0]["metric"] == "altitude"
+    assert hints[0]["verdict"] in ("slow", "stalled", "away", "diverged")
 
 
 def test_twr_law_holds_ratio(rig):
@@ -355,6 +368,45 @@ def test_trigger_parsing_errors():
     t = triggers.parse_until([{"metric": "situation", "op": "==", "value": "landed"}])[0]
     assert t.check({"situation": "landed"}, []) is not None
     assert t.check({"situation": "flying"}, []) is None
+
+
+def test_trigger_watch_verdicts():
+    """超时诊断的四类 verdict：slow / away / stalled / diverged。"""
+    def watch(op, value):
+        return triggers.TriggerWatch([triggers.Trigger({}, metric="altitude", op=op, value=value)])
+
+    # slow：方向对但按观测速率远超本段时长
+    w = watch(">=", 100000)
+    for alt in (0.0, 100.0, 200.0):
+        w.note({"altitude": alt})
+    (h,) = w.hints(30.0)
+    assert h["verdict"] == "slow" and "1x" not in h["detail"] and h["last_gap"] == 99800.0
+
+    # away：曾更接近，现在反而更远（判据 altitude <= 0，船一直在爬升）
+    w = watch("<=", 0.0)
+    for alt in (100.0, 50.0, 200.0):
+        w.note({"altitude": alt})
+    (h,) = w.hints(10.0)
+    assert h["verdict"] == "away" and h["last_gap"] == 200.0
+
+    # stalled：整段基本没动
+    w = watch(">=", 100000)
+    for alt in (0.0, 1.0, 0.5):
+        w.note({"altitude": alt})
+    (h,) = w.hints(30.0)
+    assert h["verdict"] == "stalled"
+
+    # diverged：指标出现过 inf（事故 5.1 的形态）
+    w = watch(">=", 78000.0)
+    for alt in (60000.0, 65000.0, float("inf")):
+        w.note({"altitude": alt})
+    (h,) = w.hints(120.0)
+    assert h["verdict"] == "diverged"
+
+    # ==/!= 没有“逼近”概念，不产出 hint；样本不足也不产出
+    w = triggers.TriggerWatch([triggers.Trigger({}, metric="situation", op="==", value="landed")])
+    w.note({"situation": "flying"})
+    assert w.hints(10.0) == []
 
 
 def test_no_stop_condition_is_rejected(rig):

@@ -93,3 +93,94 @@ def parse_until(specs: list[dict] | None) -> list[Trigger]:
 
 def needs_extended(triggers: list[Trigger]) -> bool:
     return any(t.metric in EXTENDED for t in triggers if t.metric)
+
+
+class TriggerWatch:
+    """在 reflex 运行期间记录每个 metric 判据的逼近轨迹，超时时解释它为什么一直没触发。
+
+    背景：`fly_until(until=[periapsis >= 78000], attitude=prograde)` 连烧时远点先到无穷大、
+    判据永不触发的真实事故——超时退出时 AI 往往只会延长超时再烧一次。这里在超时收尾时对
+    每个未触发的判据给一个诊断（verdict）：
+
+    - ``diverged``：指标出现 inf（本段已把轨道烧坏，别再延长超时）；
+    - ``away``：曾经更接近过，现在反而更远了（方向烧反）；
+    - ``stalled``：整段基本没动（油门没推、姿态不对或指标根本不受当前控制影响）；
+    - ``slow``：方向对，但按观测速率剩下的时间远超本段已飞时长。
+
+    只做提示、不做停止决定：hints 附在 stopped_by.criterion_hints，行为不变。
+    """
+
+    AWAY_MARGIN = 0.05          # 退步超过初始距离的 5% 才算“远离”，滤掉噪声
+    SLOW_FACTOR = 3.0           # 剩余时间超过已飞时长的 3 倍才算“按当前速率够不着”
+    STALLED_FRACTION = 0.001    # 整段关闭的 gap 不足初始 gap 的 0.1% 视为停滞（与单位无关）
+
+    def __init__(self, triggers: list[Trigger]):
+        self.triggers = [t for t in triggers if t.metric]
+        self.rec: dict[str, dict] = {}
+
+    def _signed_gap(self, t: Trigger, v: float) -> float:
+        """距触发的有符号距离：>0 表示未满足，越小越接近。==/!= 没有“逼近”概念。"""
+        if t.op in (">=", ">"):
+            return float(t.value) - v
+        if t.op in ("<=", "<"):
+            return v - float(t.value)
+        return float("nan")
+
+    def note(self, m: dict) -> None:
+        for t in self.triggers:
+            v = m.get(t.metric)
+            if not isinstance(v, (int, float)) or isinstance(v, bool):
+                continue
+            rec = self.rec.setdefault(t.metric, {"diverged": False, "n": 0, "first": None,
+                                                 "best": None, "last": None})
+            if math.isinf(v):
+                rec["diverged"] = True
+                continue
+            if math.isnan(v):
+                continue
+            gap = self._signed_gap(t, float(v))
+            if math.isnan(gap):
+                continue
+            rec["n"] += 1
+            rec["first"] = gap if rec["first"] is None else rec["first"]
+            rec["last"] = gap
+            if rec["best"] is None or abs(gap) < abs(rec["best"]):
+                rec["best"] = gap
+
+    def hints(self, game_s: float) -> list[dict]:
+        out: list[dict] = []
+        if game_s <= 0:
+            return out
+        for t in self.triggers:
+            rec = self.rec.get(t.metric)
+            if not rec or rec["n"] < 2 or rec["last"] is None or rec["first"] is None \
+                    or rec["best"] is None:
+                continue
+            hint = {"metric": t.metric, "op": t.op, "value": t.value,
+                    "first_gap": rec["first"], "last_gap": rec["last"], "verdict": None,
+                    "detail": ""}
+            if rec["diverged"]:
+                hint["verdict"] = "diverged"
+                hint["detail"] = (f"{t.metric} reached infinity during the burn; the orbit left the "
+                                  "regime the criterion assumes. Re-plan from the final state.")
+            elif rec["last"] > rec["best"] + self.AWAY_MARGIN * max(abs(rec["first"]), 1e-9):
+                hint["verdict"] = "away"
+                hint["detail"] = (f"{t.metric} was closer at some point (gap {rec['best']:.6g}) than "
+                                  f"now (gap {rec['last']:.6g}); the control law is moving it away.")
+            else:
+                closed = rec["first"] - rec["last"]
+                if closed <= self.STALLED_FRACTION * max(rec["first"], 1e-9):
+                    hint["verdict"] = "stalled"
+                    hint["detail"] = (f"{t.metric} barely moved toward the criterion in "
+                                      f"{game_s:.1f} game s; throttle/attitude are not moving it.")
+                else:
+                    rate = closed / game_s
+                    remaining = rec["last"] / rate
+                    if remaining > self.SLOW_FACTOR * game_s:
+                        hint["verdict"] = "slow"
+                        hint["detail"] = (f"{t.metric} is closing at {rate:.6g}/game s, but needs "
+                                          f"~{remaining:.0f} more game s — {remaining / game_s:.1f}x "
+                                          "this segment. Re-plan instead of just extending the timeout.")
+            if hint["verdict"]:
+                out.append(hint)
+        return out
