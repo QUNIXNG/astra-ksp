@@ -364,6 +364,9 @@ def mj_execute_node(
 ) -> dict:
     """Execute maneuver node(s) with MechJeb's node executor.
 
+    With autostage=true the flameout interlock defaults to off: the stager fires exactly at a stage
+    burnout, and a watch stopped there pauses the game before MechJeb can stage.
+
     MechJeb (2.15) ends each burn by its own cutoff logic; there is no tolerance setting. It may not
     auto-warp to a distant node while still turning toward it; for far nodes warp close first with
     fly_warp. Completion is judged by the executor going idle; the result lists the nodes left and
@@ -381,9 +384,14 @@ def mj_execute_node(
     before = [node_info(n, i, now) for i, n in enumerate(nodes)]
     _require_core(_status())
     reply = k.bridge.post("/mj-execute-node", {"all": all_nodes, "autowarp": autowarp, "leadTime": lead_time_s,
-                                                "autostage": autostage}, timeout=30.0)
+                                               "autostage": autostage}, timeout=30.0)
     _require_engaged(reply, "node")
     out: dict[str, Any] = {"mechjeb": reply, "nodes_before": before}
+    if autostage:
+        # Same reasoning as mj_ascent: the flameout interlock fires exactly at the stage boundary the
+        # stager exists to cross, and a stopped watch pauses the game before MechJeb can stage. An
+        # explicit interlocks['flameout'] still wins.
+        interlocks = {**(interlocks or {}), "flameout": (interlocks or {}).get("flameout", False)}
     result = _finish(out, "node", watch, max_game_s, stop_when, interlocks, "mj_execute_node")
     v = k.vessel()
     now = k.sc.ut

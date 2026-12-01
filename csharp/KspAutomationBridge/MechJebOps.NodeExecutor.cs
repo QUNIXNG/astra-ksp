@@ -52,6 +52,11 @@ namespace KspAutomationBridge
                     core.Staging.Users.Add(ex);
                     if (!NodeStagingClaims.Contains(core))
                     {
+                        // The vessel's saved AutostageLimit (e.g. left by an earlier ascent) forbids
+                        // staging below that stage: the claimed stager would then refuse to fire at
+                        // exactly the burnout autostage=true exists to cross (stages_fired stays 0 and
+                        // the node dies unflown at the first flameout). Run the claim at limit 0.
+                        SaveAndZeroAutostageLimit(core);
                         NodeStagingClaims.Add(core);
                     }
                 }

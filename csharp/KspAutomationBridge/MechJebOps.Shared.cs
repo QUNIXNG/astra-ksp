@@ -17,6 +17,11 @@ namespace KspAutomationBridge
         // /mj-execute-node claimed for the node executor. Main thread only.
         private static readonly List<object> NodeStagingClaims = new List<object>();
 
+        // AutostageLimit saved when a claim pushed it to 0, restored on release. The vessel's saved
+        // limit (e.g. left by an earlier ascent) can forbid staging below the current stage, which
+        // silently turns autostage=true into "stop at the first burnout".
+        private static readonly Dictionary<object, int> NodeStagingSavedLimits = new Dictionary<object, int>();
+
         private static readonly string[] PlanOperations =
         {
             "circularize", "apoapsis", "periapsis", "ellipticize", "eccentricity", "semi_major", "inclination", "lan",
@@ -42,6 +47,22 @@ namespace KspAutomationBridge
             }
         }
 
+        private static void SaveAndZeroAutostageLimit(MechJebCore core)
+        {
+            NodeStagingSavedLimits[core] = core.Staging.AutostageLimit.Val;
+            core.Staging.AutostageLimit.Val = 0;
+        }
+
+        private static void RestoreAutostageLimit(MechJebCore core)
+        {
+            int saved;
+            if (NodeStagingSavedLimits.TryGetValue(core, out saved))
+            {
+                core.Staging.AutostageLimit.Val = saved;
+                NodeStagingSavedLimits.Remove(core);
+            }
+        }
+
         /// <summary>Releases autostager claims once their node executor is idle; called every frame.</summary>
         internal static void Tick()
         {
@@ -50,12 +71,14 @@ namespace KspAutomationBridge
                 MechJebCore core = NodeStagingClaims[i] as MechJebCore;
                 if (core == null) // destroyed with its vessel (Unity null)
                 {
+                    NodeStagingSavedLimits.Remove(core);
                     NodeStagingClaims.RemoveAt(i);
                     continue;
                 }
                 if (!core.Node.Enabled)
                 {
                     core.Staging.Users.Remove(core.Node);
+                    RestoreAutostageLimit(core);
                     NodeStagingClaims.RemoveAt(i);
                 }
             }

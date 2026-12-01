@@ -889,6 +889,9 @@ from ever staging again. Pass `interlocks={"flameout": true}` to keep it.
 
 Execute maneuver node(s) with MechJeb's node executor.
 
+With autostage=true the flameout interlock defaults to off: the stager fires exactly at a stage
+burnout, and a watch stopped there pauses the game before MechJeb can stage.
+
 MechJeb (2.15) ends each burn by its own cutoff logic; there is no tolerance setting. It may not
 auto-warp to a distant node while still turning toward it; for far nodes warp close first with
 fly_warp. Completion is judged by the executor going idle; the result lists the nodes left and
