@@ -358,6 +358,24 @@ def test_impact_interlock():
     assert det.interlock(m2, [], False) is None  # parachute-speed descent is fine
 
 
+def test_impact_interlock_stands_down_when_brakeable():
+    """Regression (lander 2026-12-01): the interlock is pure kinematics and ignored the engines, so it
+    stranded a lander that could pull up (1172 m at 108 m/s with a 2.7 TWR)."""
+    det = events_mod.EventDetector(None, events_mod.merge_interlocks(None))
+    # -108 m/s, 1172 m: needs 5.0 m/s² net; a 2.7 TWR delivers ~16.6 m/s² net -> brakeable, go on.
+    m = {"vertical_speed": -108.0, "surface_altitude": 1000.0, "available_thrust": 750000.0, "mass": 28500.0,
+         "local_g": 9.81, "situation": "flying", "ut": 1.0}
+    ev = []
+    assert det.interlock(m, ev, False) is None
+    assert [e["type"] for e in ev] == ["impact_brakeable"]
+    # No thrust reading or a weak engine keeps the stop (with the reason in the detail).
+    assert det.interlock({**m, "available_thrust": 0.0}, [], False).startswith("impact")
+    stopped = det.interlock({k: v for k, v in m.items() if k != "available_thrust"}, [], False)
+    assert stopped.startswith("impact") and "no thrust reading" in stopped
+    weak = det.interlock({**m, "mass": 300000.0}, [], False)
+    assert weak.startswith("impact") and "cannot arrest" in weak
+
+
 def test_trigger_parsing_errors():
     with pytest.raises(AstraError):
         triggers.parse_until([{"metric": "altitudez", "op": ">", "value": 1}])
@@ -610,9 +628,9 @@ def _descent_guidance(**kw):
 def test_pointing_gate_shape():
     gate = descent.pointing_gate
     assert gate(descent.ALIGN_FULL_DEG, False) == 1.0
-    mid = 0.5 * (descent.ALIGN_FULL_DEG + descent.ALIGN_ZERO_DEG)
+    mid = 0.5 * (descent.ALIGN_FULL_DEG + descent.PRE_ALIGN_ZERO_DEG)
     assert gate(mid, False) == pytest.approx(0.5)
-    assert gate(descent.ALIGN_ZERO_DEG, False) == 0.0
+    assert gate(descent.PRE_ALIGN_ZERO_DEG, False) == 0.0
     assert gate(60.0, True) == 1.0  # once aligned, lagging a turning command keeps the brake
     assert gate(sum(descent.WRONG_WAY_DEG) / 2, True) == pytest.approx(0.5)
     assert gate(170.0, True) == 0.0
@@ -630,7 +648,7 @@ def test_descent_throttle_gates_braking_on_pointing():
     pos, vel = (200330.0, 0.0, 0.0), (-100.0, 0.0, 0.0)  # falling straight down: retrograde is up
     assert law.update(_Vec3Stream(pos, vel, direction=(-1.0, 0.0, 0.0)), m) == 0.0  # nose down: hold it
     assert g.phase == "brake"
-    half = math.radians(0.5 * (descent.ALIGN_FULL_DEG + descent.ALIGN_ZERO_DEG))
+    half = math.radians(0.5 * (descent.ALIGN_FULL_DEG + descent.PRE_ALIGN_ZERO_DEG))
     thr_half = law.update(_Vec3Stream(pos, vel, direction=(math.cos(half), math.sin(half), 0.0)),
                           {**m, "ut": 11.0})
     thr = law.update(_Vec3Stream(pos, vel, direction=(1.0, 0.0, 0.0)), {**m, "ut": 12.0})

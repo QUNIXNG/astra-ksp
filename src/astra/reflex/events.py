@@ -48,6 +48,24 @@ def _f(x: Any) -> bool:
     return isinstance(x, (int, float)) and not math.isnan(x) and not math.isinf(x)
 
 
+BRAKEABLE_FACTOR = 1.3  # impact interlock stands down when the needed net deceleration is under this
+# fraction of what full retrograde thrust delivers: comfortable enough to also cover the turn
+
+
+def _brake_margin(m: dict) -> tuple[float, float] | None:
+    """(net deceleration available m/s², net deceleration needed m/s²) to stop the descent before the
+    ground, or None when the metrics carry no thrust reading. Needed = vs²/(2h) of *net* deceleration
+    (gravity is already taken off the thrust in the available term); the turn to retrograde and the
+    BRAKEABLE_FACTOR headroom are what stand between that and a promise."""
+    vs, h = m.get("vertical_speed"), m.get("surface_altitude")
+    thrust, mass, g = m.get("available_thrust"), m.get("mass"), m.get("local_g")
+    if not (_f(vs) and _f(h) and h > 0 and _f(thrust) and _f(mass) and mass > 0 and _f(g)):
+        return None
+    needed = vs * vs / (2.0 * h)
+    avail = thrust / mass - g
+    return avail, needed
+
+
 class EventDetector:
     def __init__(self, probe, cfg: dict):
         self.probe = probe
@@ -168,7 +186,24 @@ class EventDetector:
         vs, h = m.get("vertical_speed"), m.get("surface_altitude")
         if imp and _f(vs) and _f(h) and vs < -imp["speed_mps"] and h / -vs < imp["seconds"] \
                 and m.get("situation") not in ("landed", "splashed", "pre_launch"):
-            return f"impact: ground in {h / -vs:.1f} s at {-vs:.0f} m/s descent"
+            detail = f"impact: ground in {h / -vs:.1f} s at {-vs:.0f} m/s descent"
+            brake = _brake_margin(m)
+            if brake is not None and brake[0] >= BRAKEABLE_FACTOR * brake[1]:
+                # A brake the engines can still make is not a reason to stop the flight: stopping here
+                # stranded a lander that could pull up (1172 m at 107 m/s with a 2.7 TWR), so when the
+                # required deceleration is comfortably within the retrograde thrust, report and go on.
+                events.append({"t": m.get("ut", 0.0), "type": "impact_brakeable",
+                               "detail": f"{detail}; braking needs {brake[1]:.1f} m/s² net and the engines "
+                                         f"deliver {brake[0]:.1f} m/s² — continuing"})
+                imp = None
+            else:
+                if brake is None:
+                    detail += "; no thrust reading: cannot confirm a brake could arrest this descent"
+                else:
+                    detail += (f"; the available thrust cannot arrest this descent "
+                               f"(needs {brake[1]:.1f} m/s² net, has {brake[0]:.1f} m/s²) — "
+                               "burn retrograde at full throttle now")
+                return detail
         loc = cfg.get("loss_of_control")
         if loc and self._loc_since is not None and m.get("ut", 0) - self._loc_since >= loc["seconds"]:
             return f"loss_of_control: autopilot error above {loc['error_deg']}° for {loc['seconds']} s at q >= {loc['min_q_pa']} Pa"

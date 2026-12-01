@@ -21,7 +21,7 @@ upright: a lander that touches down sliding sideways on a slope lands on one leg
 Heights are measured from the vessel's lowest point in its current attitude (re-measured every
 second, so it is right once the lander is upright and its legs are out), not its centre of mass.
 Braking thrust is gated on pointing: until the vessel's forward axis first comes within
-ALIGN_FULL_DEG of the braking direction, the brake fades to nothing by ALIGN_ZERO_DEG (a lander
+ALIGN_FULL_DEG of the braking direction, the brake fades to nothing by PRE_ALIGN_ZERO_DEG (a lander
 handed over in its deorbit attitude would otherwise burn prograde); the terminal phase is never
 gated. After contact the engine is off, the laws run `settle_s` more game seconds, and the attitude
 is handed from the autopilot to SAS. All cadences and timers run on game time (metric `ut`).
@@ -48,7 +48,7 @@ PREDICT_DT_S = 0.25
 PREDICT_MAX_S = 3600.0  # safety cap; hopeless integrations end on the height budget instead
 PREDICT_COARSE_AFTER_S = 180.0  # after this much burn time the predictor steps 1 s at a time
 ALIGN_FULL_DEG = 10.0  # until the vessel first points this close to the braking command, the brake...
-ALIGN_ZERO_DEG = 45.0  # ...fades from full at ALIGN_FULL_DEG to none at this pointing error
+PRE_ALIGN_ZERO_DEG = 45.0  # ...fades from full at ALIGN_FULL_DEG to none at this pointing error
 WRONG_WAY_DEG = (90.0, 135.0)  # once aligned, only thrust aimed against the command fades (full, none)
 
 
@@ -213,6 +213,11 @@ class DescentGuidance:
         self._bottom_at = float("-inf")
         self.floor: float | None = None  # highest terrain ahead, m above the datum
         self.floor_ahead_m = 0.0
+        self.brake_ready = True  # the throttle law knows the pointing: False until the vessel first
+        # points close to the braking command (a brake handed over misaligned cannot be applied on a
+        # dime, so the coast must not rely on a stop the gated throttle cannot yet fly)
+        self.brake_used = False  # real braking thrust has been applied: after it the brake is sticky
+        # and never returns to the coast (a return at the stop-prediction boundary would chatter)
         self._peaks: list[tuple[vec.Vec, float]] = []  # remembered peaks ahead: (unit vector, height)
         self.stop_ahead_m = 0.0  # predicted ground distance of the braking burn
         self.radius_m = math.inf  # body radius (centrifugal relief in the predictor)
@@ -316,6 +321,19 @@ class DescentGuidance:
         if m.get("situation") in ("orbiting", "escaping") and m.get("periapsis_altitude", 0) > 0:
             raise AstraError("the vessel is not on a descending trajectory (periapsis above the surface)",
                              "deorbit first (compute_maneuver kind=deorbit_to_periapsis), then call fly_descent")
+        vs = m["vertical_speed"]
+        # Kinematic floor, not the full predictor: a constant-retrograde integration underestimates
+        # what the height-first brake can do, so only refuse a hand-over that cannot even arrest the
+        # vertical speed before the ground below (vs²/2h of net deceleration; gravity is already off
+        # the available term).
+        if vs < 0 and self.height(m) > 0:
+            needed = vs * vs / (2.0 * self.height(m))
+            avail = (1 - self.reserve) * a_max - g_s
+            if needed > avail:
+                raise AstraError(f"descent is beyond braking capability: arresting {-vs:.0f} m/s of sink "
+                                 f"{self.height(m):.0f} m above the ground needs {needed:.1f} m/s² net, the "
+                                 f"engines deliver {avail:.1f} m/s² net",
+                                 "burn retrograde to kill speed first, or hand over from a higher altitude")
         self._cap_v_term(m, a_max)
 
     def height(self, m: dict) -> float:
@@ -423,10 +441,19 @@ class DescentGuidance:
             budget = gate - self.h_term
             drop, ground, _ = stop_prediction(speed, vs, hs, g, a_use, self.v_term, radius)
             self.stop_ahead_m = ground
-            if self.phase == "coast" and drop < budget:
+            # Coast whenever the brake could actually be applied at once and the stop prediction says
+            # there is room: the prediction assumes full thrust, but a vessel still turning toward the
+            # braking direction has its throttle held back by the pointing gate, so while the pointing
+            # gate starves the brake (brake_ready False) the guidance must keep the brake phase alive
+            # instead of coasting through the turn (a 120 deg hand-over at 3 deg/s fell 17 km while
+            # the gate held every brake tick back). A brake that has not yet fired anything returns to
+            # the coast once the pointing is there; once real braking thrust has flowed (brake_used)
+            # the brake is sticky, so the stop-prediction boundary cannot make the phase chatter.
+            if drop < budget and self.brake_ready and not self.brake_used:
+                self.phase = "coast"
                 return 0.0, None
             self.phase = "brake"
-            if self.height_first and drop <= budget:
+            if self.height_first and drop <= budget and self.brake_ready:
                 self.height_first = False  # the reserve retrograde burn holds the gate again
             if not self.height_first:
                 thr = self._brake_throttle(gate, speed, vs, hs, g, a_max, radius)
@@ -486,11 +513,12 @@ class DescentGuidance:
 def pointing_gate(err_deg: float, aligned: bool) -> float:
     """Fraction of the braking throttle allowed at a pointing error (deg) between the vessel's forward
     axis and the commanded direction. Before the vessel has first come within ALIGN_FULL_DEG of the
-    command in this braking phase, the brake fades from full there to none at ALIGN_ZERO_DEG. After
-    that only thrust aimed against the command (WRONG_WAY_DEG) is held back: a lander lagging a
-    turning command still brakes usefully, and starving it then crashed aligned landers in the
-    slew-limited simulator."""
-    full, zero = WRONG_WAY_DEG if aligned else (ALIGN_FULL_DEG, ALIGN_ZERO_DEG)
+    command in this braking phase, the brake fades from full there to none at 90 deg (thrust past
+    retrograde accelerates, never brakes): holding the throttle to nothing through the whole turn
+    burned landers into the ground. After that only thrust aimed against the command (WRONG_WAY_DEG)
+    is held back: a lander lagging a turning command still brakes usefully, and starving it then
+    crashed aligned landers in the slew-limited simulator."""
+    full, zero = WRONG_WAY_DEG if aligned else (ALIGN_FULL_DEG, PRE_ALIGN_ZERO_DEG)
     if err_deg <= full:
         return 1.0
     if err_deg >= zero:
@@ -529,19 +557,25 @@ class DescentThrottle(ThrottleLaw):
         if self._last_now is not None and self._last_gate < 1.0:  # the last tick's gate held until now
             self.g.brake_held_s += max(0.0, min(1.0, now - self._last_now)) * (1.0 - self._last_gate)
         gate = 1.0
+        try:
+            err = vec.angle_deg(ctx.stream("dir_brf", ctx.vessel.direction, ctx.brf), self.commanded(ctx))
+        except Exception:  # noqa: BLE001 — no pointing reading: do not hold the brake back
+            err = 0.0
+        # The pointing reading also tells the guidance whether the brake is usable at all: a vessel
+        # still far from the braking command cannot start braking on a dime, so the coast must not
+        # lean on a predicted stop the gated throttle cannot yet fly.
+        self.g.brake_ready = self._aligned or err <= ALIGN_FULL_DEG
         if self.g.phase != "brake":
             self._aligned = False  # the autopilot turns to retrograde while coasting; check again
         elif thr > 0:
             # Braking thrust goes where the vessel points, not where the guidance asks: a lander handed
             # over still holding its deorbit attitude would burn prograde. Hold the brake back until the
             # autopilot has turned it (the terminal phase is never gated: its thrust arrests the sink).
-            try:
-                err = vec.angle_deg(ctx.stream("dir_brf", ctx.vessel.direction, ctx.brf), self.commanded(ctx))
-            except Exception:  # noqa: BLE001 — no pointing reading: do not hold the brake back
-                err = 0.0
             self._aligned = self._aligned or err <= ALIGN_FULL_DEG
             gate = pointing_gate(err, self._aligned)
             thr *= gate
+        if self.g.phase == "brake" and thr > 0.0:
+            self.g.brake_used = True  # real braking thrust: the brake phase is sticky from here
         self._last_now, self._last_gate = now, gate
         return thr
 

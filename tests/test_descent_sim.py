@@ -9,6 +9,7 @@ import math
 
 import pytest
 
+from astra.errors import AstraError
 from tests.descent_sim import Body, Lander, Sim, guidance
 
 
@@ -118,6 +119,32 @@ def test_pointing_gate_does_not_starve_an_aligned_lander(slew_dps):
     lander = Lander(mass_kg=6_770.0, thrust_n=60_000.0, propellant_kg=6_770.0 * 0.55, slew_dps=slew_dps)
     r = Sim(body, lander, pointing_off_deg=180.0, **APPROACH).run(guidance())
     assert r.soft, r  # a high hand-off turns while it coasts
+
+
+def test_mispointed_handover_does_not_coast_through_the_turn():
+    """Regression (lander 7, 2026-12-01): the coast relied on a stop the pointing gate could not yet
+    fly, so a hand-over 120 deg off retrograde at 3 deg/s coasted 35 s of its 44 s fall with the
+    throttle gated to nothing and hit Kerbin at -600 m/s having burned 9 kg. The coast now waits for
+    the pointing, so the brake phase starts at once and any recoverable hand-over lands."""
+    body = Body(terrain=flat, radius_m=600_000.0, surface_g=9.81)
+    lander = Lander(mass_kg=16_641.0, thrust_n=747_921.0, propellant_kg=16_000.0, slew_dps=3.0)
+    approach = dict(altitude_m=17_308.0, lon_deg=0.0, horizontal_mps=302.0, vertical_mps=-194.0)
+    r = Sim(body, lander, pointing_off_deg=90.0, **approach).run(
+        guidance(touchdown_mps=6.0, reserve=0.05, terminal_alt_m=150.0, terminal_rate=0.15,
+                 max_tilt_deg=30.0, tilt_gain_deg_per_mps=10.0, sink_gain=0.8, legs_alt_m=100.0,
+                 drift_max_mps=3.0))
+    assert r.contact and abs(r.vertical_mps) <= 6.5 and r.horizontal_mps <= 3.5, r  # touchdown 6 m/s
+    assert r.phase_log[1][1] == "brake" and r.phase_log[1][0] < 1.0, r.phase_log  # no coasting through the turn
+
+
+def test_start_refuses_a_hopeless_sink():
+    """#3 (2026-12-01): fly_descent started happily on a descent its engines could not arrest and
+    only reported the crash 53 s later; the kinematic floor now refuses the hand-over at once."""
+    body = Body(terrain=flat, **MUN)
+    lander = Lander(mass_kg=6_770.0, thrust_n=60_000.0, propellant_kg=3_700.0)
+    sim = Sim(body, lander, altitude_m=700.0, lon_deg=0.0, horizontal_mps=0.0, vertical_mps=-250.0)
+    with pytest.raises(AstraError, match="beyond braking capability"):
+        sim.run(guidance())
 
 
 def test_touchdown_settles_on_sas_with_the_engine_off():
