@@ -136,4 +136,26 @@ def deploy_legs(vessel: Any, tick: Callable[[float], None] | None = None,
                     break
     report["down"] = sum(1 for state in states if _down(state))
     report["stowed"] = [name for name, state in zip(names, states) if not _down(state)]
+    _mirror_gear(vessel, report, len(parts))
     return report
+
+
+def _mirror_gear(vessel: Any, report: dict[str, Any], count: int) -> None:
+    """Sync the gear action group with the legs' real state.
+
+    EventToggle moves the legs but leaves `control.gear` untouched, so a deployed set still reads
+    "gear up" to anything watching the action group. Mirror it: all down -> True, all up -> False.
+    """
+    if report["down"] == count and count > 0:
+        want = True
+    elif report["down"] == 0 and report.get("toggled"):
+        want = False
+    else:
+        return
+    try:
+        control = getattr(vessel, "control", None)
+        if control is not None and control.gear != want:
+            control.gear = want
+            report["gear_synced"] = want
+    except Exception:  # noqa: BLE001 - a control surface we cannot write is not worth a crash
+        pass

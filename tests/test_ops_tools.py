@@ -1847,7 +1847,7 @@ def test_mj_land_deploys_only_the_legs_that_are_stowed(k):
     assert in_leg.toggled == 0, "one toggle drives the set; toggling each leg would retract it"
     assert out["gears"]["legs"] == 2 and out["gears"]["down"] == 2
     assert "deployed" not in out["gears"], "the count is `down`; a boolean `deployed` was ambiguous"
-    assert v.control.gear is False, "the gear action group is not the legs and must not be shown"
+    assert v.control.gear is True, "a deployed set is mirrored into the gear action group"
 
 
 def test_mj_land_leaves_the_gear_alone_when_it_was_not_asked(k):
