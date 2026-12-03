@@ -4,12 +4,38 @@ Newest first. Each release groups its entries under **Added**, **Breaking change
 **Fixed and improved** — scan the second one before upgrading, since it lists what an existing
 setup or a written prompt would have to change.
 
+## 2.8.1 — 2026-12-03
+
+Review fixes for the stall guard shipped in 2.7.0, plus the bridge bookkeeping that release
+wrongly skipped. **The bridge version is now 2.3.0: re-run `astra bridge install` after
+updating** — the AutostageLimit fix below has been in the C# sources since 2.7.0, but only a
+rebuild puts the new DLL into GameData (updating Python code alone does not).
+
+### Fixed and improved
+
+- **descent 失速检测读错了垂直速度字段。** 2.7.0 的守卫用了嵌套遥测键
+  `velocity.vertical_mps`，而反射循环传入的是 `read_extended()` 的扁平结构（键名
+  `vertical_speed`）——vs 恒为 None，「爬升不计时」从未生效，上升段也在累计失速时间。
+  现在读 `m["vertical_speed"]`，并补了爬升/下坠两向的回归测试。
+- **SAS 降级失败不再无限重置失速计时。** 以前 SAS 切换失败会每 8 s 重置宽限窗，240 s 中止
+  永远到不了；现在总失速计时独立累计，只在误差真正收敛时减半。SAS 只尝试一次；动压高于
+  20 kPa 时直接跳过 SAS（一个力矩轮拗不过 MN·m 级气动扭矩，不装它能救）。
+- **失速中止改为按触地时间动态截止。** 固定 240 s 对低空高速制动毫无意义：现在中止预算取
+  「预计触地时间的一半」，下限 20 s、上限 240 s（读不到下沉速度时保守取 60 s），中止报错
+  带预算、触地估计和失败原因（SAS 试过没成 / 动压太高没试 / 切换本身失败）。
+- **Bridge 版本追认。** 2.7.0 实际改了两个 C# 文件（AutostageLimit 保存/清零/恢复），但当时
+  AssemblyInfo 仍标 2.2.0 且发版说明写「bridge 未变」——已按发布清单规则升到 2.3.0，
+  本节开头注明需重跑 `astra bridge install`。
+
 ## 2.8.0 — 2026-12-03
 
 No new tools. The C# bridge was rebuilt against MechJeb2 dev-2.16.0.0-2174 and verified
 compatible (31 sources compile unchanged, deployed hash-checked; MJ's autostage/landing splits
 moved nothing we reference) — the bridge version stays 2.2.0, an existing install needs nothing
 rebuilt. One hand-off guard from the same flight programme as 2.7.0.
+
+> 更正（2.8.1）：这段的「bridge 版本不变」只对这次发版成立——2.7.0 已经改了 C# 源码但版本号
+> 没动，详见 2.8.1 的追认条目。
 
 ### Added
 
@@ -26,9 +52,13 @@ rebuilt. One hand-off guard from the same flight programme as 2.7.0.
 
 ## 2.7.0 — 2026-12-03
 
-No new tools, no bridge change. Five flight-proven safety fixes from the descent acceptance
-programme; every one of them was validated on a live craft (and the failures that motivated
-them cost nine vessels before the root causes were pinned).
+No new tools. Five flight-proven safety fixes from the descent acceptance programme; every one
+of them was validated on a live craft (and the failures that motivated them cost nine vessels
+before the root causes were pinned).
+
+> 更正（2.8.1）：本段原文写「no bridge change」——实际本次改了两个 C# 文件
+> （NodeExecutor/Shared 的 AutostageLimit 逻辑），当时漏升了版本号；从 2.7.0 起升级的用户
+> 都应重跑一次 `astra bridge install`，详见 2.8.1。
 
 ### Added
 
