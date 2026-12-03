@@ -18,6 +18,8 @@ Review fixes for the chute-assist path and the stall guard (2026-12-04 review).
   `state ∈ {STOWED, ARMED}` 的伞才会收到 deploy 指令（UNSAFE/NONE——比如无大气——不再被
   计入）；`chute_assisted` 只在至少一顶伞确认进入 semi_deployed/deployed 后才置位，确认轮询
   不超过剩余触地时间的 30%。确认失败时拒绝照旧抛出，note 注明「接受了指令但没有一顶打开」。
+- **chutes=true 时禁用 flameout 联锁。** 伞降接手后引擎烧干是预期终点，联锁在开伞后一拍就把 reflex
+  停掉，伞降永远飞不到触地；真机验收（探月4号落水 12 m/s，39 部件完好）即踩中此坑。
 - **KSPAssembly 元数据同步到 2.3.0**（2.8.1 升版本时漏了这个属性）。
 
 ### Known limits
