@@ -392,6 +392,7 @@ def fly(*, until: list[dict] | None = None, throttle: Any = "keep", attitude: An
         "stages_fired": stager.fired,
         "tick_rate": rate.report(),
         "laws": {"throttle": tlaw.describe, "attitude": alaw.describe},
+        "debug": getattr(tlaw, "debug_log", None) or None,
         "trace_fields": list(TRACE_FIELDS),
         "trace": _downsample(samples, events_log, trace_points),
         "final": {f: final_m.get(f) for f in FINAL_FIELDS if f in final_m},

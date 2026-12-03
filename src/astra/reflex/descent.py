@@ -537,6 +537,10 @@ class DescentThrottle(ThrottleLaw):
         self._aligned = False  # pointed at the braking command since this braking phase began
         self._last_now: float | None = None
         self._last_gate = 1.0
+        self.debug_log: list[list] = []  # per-tick (t, phase, err deg, gate, thr, brake_ready); None err = reading failed
+        self._stall_best_err: float | None = None  # smallest brake-phase err seen; stuck autopilot detector
+        self._stall_s = 0.0
+        self._sas_fallback = False  # handed rotation control to stock SAS retrograde
 
     def start(self, ctx, m):
         self.g.start(ctx, m)
@@ -560,14 +564,23 @@ class DescentThrottle(ThrottleLaw):
         try:
             err = vec.angle_deg(ctx.stream("dir_brf", ctx.vessel.direction, ctx.brf), self.commanded(ctx))
         except Exception:  # noqa: BLE001 — no pointing reading: do not hold the brake back
-            err = 0.0
+            err = None  # type: ignore[assignment] — logged as a failed reading, not a zero error
+        if getattr(self, "_sas_fallback", False) and err is not None and err <= 2 * ALIGN_FULL_DEG:
+            # SAS retrograde got the vessel around: hand steering back to the kRPC autopilot.
+            self._sas_fallback = False
+            try:
+                ctx.vessel.control.sas = False
+                ctx.vessel.auto_pilot.engaged = True
+            except Exception:  # noqa: BLE001 — re-engage failed: keep the SAS fallback active
+                self._sas_fallback = True
         # The pointing reading also tells the guidance whether the brake is usable at all: a vessel
         # still far from the braking command cannot start braking on a dime, so the coast must not
         # lean on a predicted stop the gated throttle cannot yet fly.
-        self.g.brake_ready = self._aligned or err <= ALIGN_FULL_DEG
+        err_val = err
+        self.g.brake_ready = self._aligned or (err is not None and err <= ALIGN_FULL_DEG)
         if self.g.phase != "brake":
             self._aligned = False  # the autopilot turns to retrograde while coasting; check again
-        elif thr > 0:
+        elif thr > 0 and err is not None:
             # Braking thrust goes where the vessel points, not where the guidance asks: a lander handed
             # over still holding its deorbit attitude would burn prograde. Hold the brake back until the
             # autopilot has turned it (the terminal phase is never gated: its thrust arrests the sink).
@@ -576,6 +589,47 @@ class DescentThrottle(ThrottleLaw):
             thr *= gate
         if self.g.phase == "brake" and thr > 0.0:
             self.g.brake_used = True  # real braking thrust: the brake phase is sticky from here
+        # Stuck-autopilot guard: in the brake phase with the vessel far off the commanded direction,
+        # the autopilot should be turning. If the error barely improves for a long while the descent
+        # will end as an unpowered free fall (observed on the ground: err pinned at ~176°), so fail
+        # fast with a diagnosis instead of letting the vessel crash. While the vessel still climbs
+        # (vs > 0) a tail-first flip fights the airflow, which one reaction wheel cannot win — the
+        # flip only becomes aerodynamically stable once the vessel falls, so stall time only counts
+        # from there.
+        vs = m.get("velocity", {}).get("vertical_mps")
+        if self.g.phase == "brake" and err is not None and err > 2 * ALIGN_FULL_DEG and (vs is None or vs <= 0):
+            if self._stall_best_err is None or err < self._stall_best_err - 2.0:
+                self._stall_best_err = err
+                self._stall_s = 0.0
+                self._sas_fallback = False
+            else:
+                self._stall_s += max(0.0, now - (self._last_now or now))
+            # Degrade gracefully before aborting: the kRPC autopilot can report engaged while never
+            # actually steering (observed twice: err pinned at ~170 deg for the whole descent). The
+            # stock SAS retrograde mode steers without kRPC, so hand it rotation control first and
+            # only fail once neither controller turns the vessel.
+            if self._stall_s >= 8.0 and not self._sas_fallback:
+                self._sas_fallback = True
+                try:
+                    ctx.vessel.auto_pilot.engaged = False
+                    ctx.vessel.control.sas = True
+                    ctx.vessel.control.sas_mode = ctx.vessel.control.sas_mode.retrograde
+                except Exception:  # noqa: BLE001 — SAS unavailable: let the stall abort below fire
+                    self._sas_fallback = False
+                self._stall_best_err, self._stall_s = err, 0.0  # restart the grace window on SAS
+            if self._stall_s >= 240.0:
+                raise AstraError(
+                    f"descent aborted: the attitude controller is not turning the vessel toward the "
+                    f"braking direction (error stuck at ~{err:.0f} deg for {self._stall_s:.0f} s while "
+                    f"descending; {'SAS retrograde fallback also failed' if self._sas_fallback else 'likely the autopilot failed to engage'}")
+        else:
+            self._stall_best_err, self._stall_s = None, 0.0
+            if getattr(self, "_sas_fallback", False):
+                self._sas_fallback = False  # turned again: the fallback served its purpose
+        if len(self.debug_log) < 600:
+            self.debug_log.append([round(now, 1), self.g.phase,
+                                   round(err_val, 1) if err_val is not None else None,
+                                   round(gate, 2), round(thr, 3), self.g.brake_ready])
         self._last_now, self._last_gate = now, gate
         return thr
 
