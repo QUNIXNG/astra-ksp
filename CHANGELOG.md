@@ -4,6 +4,29 @@ Newest first. Each release groups its entries under **Added**, **Breaking change
 **Fixed and improved** — scan the second one before upgrading, since it lists what an existing
 setup or a written prompt would have to change.
 
+## 2.9.0 — 2026-12-04
+
+Parachute-assisted landings plus quality-of-life fixes exposed by the descent work.
+
+### Added
+
+- `fly_descent` gained **`chutes: bool = False`**: when the pre-check finds the engines cannot make
+  the landing (no thrust, thrust below surface gravity, sink beyond the kinematic braking floor, or
+  the current stage's remaining Δv short of the brake), the parachutes are deployed instead of
+  refusing and the descent law keeps flying — drag brakes, the engines only cushion the terminal
+  phase. The result carries `chute_assisted` and `chute_note`. Without the flag the refusals raise
+  as before.
+- `fly_descent` gained **`debug: bool = False`**: the per-tick diagnostic log (t, phase, pointing
+  error, gate, throttle) is only recorded when asked for; normal flights no longer carry up to 600
+  rows of ballast in the result.
+
+### Fixed and improved
+
+- `leg_parts()` caches its part sweep on the vessel for 5 s (invalidated when the part count
+  changes; `max_age_s=0` forces a fresh sweep), and `deploy_legs()` accepts a caller-supplied
+  `parts` snapshot — a re-enumeration that outlasts the ~2.2 s leg animation used to read a settled
+  state and mis-toggle the gear on the next tick.
+
 ## 2.8.1 — 2026-12-03
 
 Review fixes for the stall guard shipped in 2.7.0, plus the bridge bookkeeping that release
