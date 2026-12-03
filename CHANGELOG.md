@@ -6,7 +6,10 @@ setup or a written prompt would have to change.
 
 ## 2.8.0 — 2026-12-03
 
-No new tools, no bridge change. One hand-off guard from the same flight programme as 2.7.0.
+No new tools. The C# bridge was rebuilt against MechJeb2 dev-2.16.0.0-2174 and verified
+compatible (31 sources compile unchanged, deployed hash-checked; MJ's autostage/landing splits
+moved nothing we reference) — the bridge version stays 2.2.0, an existing install needs nothing
+rebuilt. One hand-off guard from the same flight programme as 2.7.0.
 
 ### Added
 
