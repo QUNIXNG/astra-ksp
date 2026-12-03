@@ -266,7 +266,9 @@ def fly_descent(
                             chutes=chutes)
     tlaw = DescentThrottle(guide, debug=debug)
     report = fly(throttle_law=tlaw, attitude_law=DescentAttitude(tlaw), exit_throttle="cut",
-                 interlocks={"impact": None, "soi_change": False, "loss_of_control": None},
+                 interlocks={"impact": None, "soi_change": False, "loss_of_control": None,
+                             # chute mode expects dry engines (drag brakes): a flameout must not abort it
+                             "flameout": not chutes},
                  max_game_s=max_game_s, max_real_s=max(600.0, max_game_s * 1.5), label="fly_descent",
                  trace_points=20)
     report["phase_at_end"] = guide.phase
