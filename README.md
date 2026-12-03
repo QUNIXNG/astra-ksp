@@ -218,6 +218,8 @@ KSP 1.12.5 + MechJeb2 + ModuleManager + Harmony
 同步函数；每个参数都要向 AI 描述；结果用 SI 单位；预期失败抛
 `AstraError(message, hint)`；默认值不能编码任务决策。桥接端点见
 [`docs/BRIDGE_API.md`](docs/BRIDGE_API.md)；工具手册用 `astra tools --markdown` 重新生成。
+本机 KSP/kRPC/桥接的环境坑（`vertical_speed` 恒 0、revert 次数、MJ dev 节点姿态环停滞等）沉淀在
+[`docs/ENVIRONMENT-PITFALLS.md`](docs/ENVIRONMENT-PITFALLS.md)。
 
 ## 致谢
 

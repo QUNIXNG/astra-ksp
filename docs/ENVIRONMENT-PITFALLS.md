@@ -1,0 +1,57 @@
+# Local environment pitfalls (KSP + kRPC + the bridge)
+
+Troubleshooting notes for running ASTRA against this machine's KSP setup. Every entry here was
+confirmed against a live game, not assumed — the source missions are linked. When a new
+quirk survives a retry, add it here instead of leaving it in a mission retro.
+
+## kRPC reports `vertical_speed` as 0
+
+On this install kRPC's `vessel.flight().vertical_speed` stays 0.0 in every situation (confirmed
+across several flights, kRPC 0.8.0). Anything that keys off it — descent laws, stall guards — reads
+a false "not moving" and will misbehave silently.
+
+Workarounds, in the order the codebase uses them:
+
+- read vertical speed from the bridge's `/state` telemetry (it derives the value from velocity);
+- or compute it yourself: `flight(vertical_speed = -velocity · up)` from the `body.reference_frame`
+  or the orbital velocity — `flight(orbital_reference_frame).speed` is also 0 on this install, so
+  do not use that shortcut.
+
+Related: `activate_next_stage()` called while the game is paused makes the kRPC client process exit
+silently (no exception, no output). Unpause first.
+
+## The bridge's `/revert` has a limited budget
+
+After roughly the 4th revert in one flight the HTTP endpoint answers 409 and further reverts must be
+done manually in the game UI. Plan missions as if each flight has ~4 free reverts.
+
+## Restarting `astra serve` / killing the serve process
+
+- edited serve code only takes effect after the process is restarted (killing it lets PiDeck pull it
+  back up automatically);
+- killing the serve process leaves the game paused — POST `/pause` afterwards to unpause, or the
+  next tool call hangs on a frozen sim.
+
+## MechJeb2 dev builds and the node attitude loop
+
+`mj_execute_node` on a MechJeb2 dev build (2.16.0.0-2160, re-checked on -2174) converges the
+attitude error only to ~25–30° and stalls there with a visible oscillation; the 1° ignition gate is
+never satisfied and LEAD never enters BURN. The same vessel, node and control vector driven by the
+kRPC autopilot converges 20° → 11° in ~15 s and holds. Data: `.scratch/diff_test.log` of mission
+20261201-231124 (A/B phases, throttle 0, same burn vector).
+
+Until this is fixed upstream, drive nodes with the kRPC autopilot, not `mj_execute_node`. The
+bridge's node executor itself is fine — the stall is inside MechJeb's attitude loop.
+
+## High-speed aerodynamics defeat reaction wheels
+
+Above ~300 m/s in atmosphere the aerodynamic torque (~3.7 MN·m on the probe launcher) dwarfs
+reaction wheels + gimbal (~164 kN·m). kRPC ap and SAS cannot flip the vessel nose-first either way
+(the launcher is dart-stable both ends). Expect attitude authority only below that; for descents,
+parachutes re-orient the craft by themselves.
+
+## Reverts are precious
+
+Nine vessels were lost across the 2026-12-03 return campaign. Two of the losses were pure
+diagnostic experiments that a second kRPC client probe would have avoided: when a failure repeats,
+stop flying and instrument first.
