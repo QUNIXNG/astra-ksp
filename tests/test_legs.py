@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from types import SimpleNamespace
 
-from astra.legs import deploy_legs, leg_state, legs_down
+from astra.legs import deploy_legs, leg_parts, leg_state, legs_down
 
 
 class _Field:
@@ -184,3 +184,58 @@ def test_one_leg_moving_and_another_stowed_settles_first_then_toggles_once():
     assert fired[0] == 0 and fired[1] == 0, "nothing is toggled while the set is still moving"
     assert report["toggled"] is True
     assert report["down"] == 2
+
+
+def test_leg_parts_are_cached_within_the_ttl_and_invalidated_by_part_count():
+    """Observation mode calls deploy_legs repeatedly; re-enumerating legs over kRPC each time can
+    outlast a deploy animation (~2.2 s), so the moving-state guard misses it and the next call
+    toggles a set whose animation just finished. The sweep is cached on the vessel object instead."""
+    legs = [_part("landingLeg1-2", "Retracted") for _ in range(2)]
+
+    class _CountingParts:
+        def __init__(self):
+            self._all = list(legs)
+            self.reads = 0
+
+        @property
+        def all(self):
+            self.reads += 1
+            return self._all
+
+        @all.setter
+        def all(self, value):
+            self._all = value
+
+    class _V:
+        def __init__(self):
+            self.parts = _CountingParts()
+
+    vessel = _V()
+
+    first = leg_parts(vessel)
+    assert first == legs
+    seed_reads = vessel.parts.reads  # seed: enumerate legs + read the count to remember it
+
+    second = leg_parts(vessel)
+    assert second == legs
+    assert vessel.parts.reads == seed_reads + 1, "a cache hit costs one cheap count check, not a re-enumerate"
+
+    vessel.parts.all = list(legs) + [_part("fuelTank", None)]  # staging/docking: count changed
+    after_change = vessel.parts.reads
+    leg_parts(vessel)
+    assert vessel.parts.reads > after_change + 1, "a changed part count forces a fresh sweep (count + enumerate)"
+
+    before = vessel.parts.reads
+    leg_parts(vessel, max_age_s=0)
+    assert vessel.parts.reads > before + 1, "max_age_s=0 forces a fresh sweep even on a fresh cache"
+
+
+def test_deploy_legs_accepts_a_caller_supplied_part_list():
+    """A caller holding fresh leg parts (e.g. from a snapshot just taken) can hand them over, so no
+    re-enumeration opens a window for an in-flight animation to finish before the state guard reads."""
+    legs = [_part("landingLeg1-2", "Retracted") for _ in range(2)]
+    vessel = _vessel()  # deliberately empty: without `parts` this would report no legs at all
+
+    report = deploy_legs(vessel, parts=legs)
+
+    assert report["legs"] == 2 and report["toggled"] is True and report["stowed"] == ["landingLeg1-2"] * 2, report

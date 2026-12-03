@@ -14,6 +14,7 @@ Three things were measured on a live craft, and all three are easy to get wrong:
 
 from __future__ import annotations
 
+import time
 from typing import Any, Callable
 
 _LEG_MODULE = "ModuleWheelDeployment"
@@ -52,14 +53,37 @@ def _moving(state: str | None) -> bool:
     return bool(state) and "ing" in str(state).lower()
 
 
-def leg_parts(vessel: Any) -> list[Any]:
+_PARTS_CACHE_TTL_S = 5.0  # wall-clock age a cached leg-part sweep may reach before it is redone
+
+
+def leg_parts(vessel: Any, max_age_s: float = _PARTS_CACHE_TTL_S) -> list[Any]:
     """Every part that *is* a leg, whether or not its state can be read right now.
 
     Identifying legs by a successful state read would hide a leg whose field throws: the craft would look
     like it has three legs instead of four, or none at all, and `deploy_legs` would happily report "no
     landing legs". Presence is decided by the module; the state is a separate question.
+
+    The sweep costs several RPCs per part, and on a live craft it can outlast a deploy animation
+    (~2.2 s): an animation that finishes mid-sweep reads as settled afterwards, the moving-state guard
+    misses it and the next toggle reverses the legs. So the result is cached on the vessel object and
+    reused while younger than `max_age_s` AND the part count is unchanged (staging/docking invalidates
+    it); pass `max_age_s=0` to force a fresh sweep. Callers that already hold leg parts can hand them
+    to `deploy_legs` directly.
     """
-    return [part for part in getattr(vessel.parts, "all", None) or [] if _leg_module(part) is not None]
+    cache = getattr(vessel, "_astra_leg_parts", None)
+    now = time.monotonic()
+    if cache is not None and now - cache[1] <= max_age_s:
+        try:
+            if len(vessel.parts.all) == cache[2]:
+                return cache[0]
+        except Exception:  # noqa: BLE001 - a count we cannot read is not worth a cache hit
+            pass
+    parts = [part for part in getattr(vessel.parts, "all", None) or [] if _leg_module(part) is not None]
+    try:
+        vessel._astra_leg_parts = (parts, now, len(vessel.parts.all))
+    except Exception:  # noqa: BLE001 - caching is an optimization, never a requirement
+        pass
+    return parts
 
 
 def legs_down(vessel: Any) -> int:
@@ -90,7 +114,8 @@ def _settle(parts: list[Any], tick: Callable[[float], None] | None, timeout_s: f
 
 
 def deploy_legs(vessel: Any, tick: Callable[[float], None] | None = None,
-                timeout_s: float = 8.0, poll_s: float = 0.4) -> dict[str, Any]:
+                timeout_s: float = 8.0, poll_s: float = 0.4,
+                parts: list[Any] | None = None) -> dict[str, Any]:
     """Deploy legs if any are stowed, then report every leg's state.
 
     Order matters and was measured: an animation already running is allowed to finish **before** anything is
@@ -100,9 +125,12 @@ def deploy_legs(vessel: Any, tick: Callable[[float], None] | None = None,
 
     `tick(seconds)` must advance the sim with the game unpaused: the deploy animation needs continuous
     physics time, and a pause mid-animation leaves the legs where they were. Without `tick` the report is
-    what the legs say immediately, which is not settled.
+    what the legs say immediately, which is not settled. In that mode pass `parts` (a leg list you
+    already hold) or rely on `leg_parts`'s short-lived cache: the fewer RPCs between the call and the
+    first state read, the more likely the moving-state guard catches an animation in flight instead of
+    toggling a set whose animation just finished behind the sweep.
     """
-    parts = leg_parts(vessel)
+    parts = leg_parts(vessel) if parts is None else parts
     report: dict[str, Any] = {"legs": len(parts), "down": 0, "toggled": False, "stowed": [], "unknown": []}
     if not parts:
         return report

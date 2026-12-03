@@ -560,7 +560,7 @@ def pointing_gate(err_deg: float, aligned: bool) -> float:
 class DescentThrottle(ThrottleLaw):
     finishes = True
 
-    def __init__(self, guide: DescentGuidance):
+    def __init__(self, guide: DescentGuidance, debug: bool = False):
         self.g = guide
         self.describe = (f"powered descent (touchdown {guide.vt:g} m/s, reserve {guide.reserve:.0%}, "
                          f"terminal below {guide.h_term:g} m)")
@@ -568,6 +568,7 @@ class DescentThrottle(ThrottleLaw):
         self._aligned = False  # pointed at the braking command since this braking phase began
         self._last_now: float | None = None
         self._last_gate = 1.0
+        self.debug = debug  # per-tick debug_log is diagnostic ballast on a normal flight: opt in
         self.debug_log: list[list] = []  # per-tick (t, phase, err deg, gate, thr, brake_ready); None err = reading failed
         self._stall_best_err: float | None = None  # smallest brake-phase err seen; stuck autopilot detector
         self._stall_s = 0.0
@@ -657,7 +658,7 @@ class DescentThrottle(ThrottleLaw):
             self._stall_best_err, self._stall_s = None, 0.0
             if getattr(self, "_sas_fallback", False):
                 self._sas_fallback = False  # turned again: the fallback served its purpose
-        if len(self.debug_log) < 600:
+        if self.debug and len(self.debug_log) < 600:
             self.debug_log.append([round(now, 1), self.g.phase,
                                    round(err_val, 1) if err_val is not None else None,
                                    round(gate, 2), round(thr, 3), self.g.brake_ready])

@@ -221,6 +221,10 @@ def fly_descent(
         "Game-time safety bound for the whole descent, including the coast, hover and the settle after "
         "contact. On timeout the throttle is cut in the air: size it from compute_descent with margin."),
         gt=0)] = 900.0,
+    debug: Annotated[bool, Field(description=(
+        "Record the per-tick attitude/throttle debug log (t, phase, pointing error, gate, throttle) in the "
+        "result's debug field — up to 600 rows for diagnosing a landing that went wrong. Off by default: "
+        "it is pure ballast on a flight you expect to succeed."))] = False,
 ) -> dict:
     """Fly a powered landing from a descending trajectory to touchdown.
 
@@ -252,7 +256,7 @@ def fly_descent(
     """
     guide = DescentGuidance(touchdown_mps, throttle_reserve, terminal_alt_m, terminal_rate, max_tilt_deg,
                             tilt_gain_deg_per_mps, sink_gain, legs_alt_m, drift_max_mps=touchdown_drift_mps)
-    tlaw = DescentThrottle(guide)
+    tlaw = DescentThrottle(guide, debug=debug)
     report = fly(throttle_law=tlaw, attitude_law=DescentAttitude(tlaw), exit_throttle="cut",
                  interlocks={"impact": None, "soi_change": False, "loss_of_control": None},
                  max_game_s=max_game_s, max_real_s=max(600.0, max_game_s * 1.5), label="fly_descent",

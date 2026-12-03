@@ -842,6 +842,7 @@ modeled (it only helps). For parachute landings use fly_until instead.
 | `sink_gain` | no | Terminal vertical-speed controller gain (1/s): commanded acceleration per m/s of sink-rate error. Keep 1/sink_gain longer than the throttle and attitude response. |
 | `legs_alt_m` | no | Deploy landing legs when the vessel's lowest point is below this height above the ground (null: leave them as they are). |
 | `max_game_s` | no | Game-time safety bound for the whole descent, including the coast, hover and the settle after contact. On timeout the throttle is cut in the air: size it from compute_descent with margin. |
+| `debug` | no | Record the per-tick attitude/throttle debug log (t, phase, pointing error, gate, throttle) in the result's debug field — up to 600 rows for diagnosing a landing that went wrong. Off by default: it is pure ballast on a flight you expect to succeed. |
 
 ## autopilot
 
