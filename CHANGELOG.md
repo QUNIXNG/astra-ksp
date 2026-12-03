@@ -4,6 +4,51 @@ Newest first. Each release groups its entries under **Added**, **Breaking change
 **Fixed and improved** — scan the second one before upgrading, since it lists what an existing
 setup or a written prompt would have to change.
 
+## 2.7.0 — 2026-12-03
+
+No new tools, no bridge change. Five flight-proven safety fixes from the descent acceptance
+programme; every one of them was validated on a live craft (and the failures that motivated
+them cost nine vessels before the root causes were pinned).
+
+### Added
+
+- **`fly_until` 超时收尾现在会解释没触发的判据。** 返回结果的 `stopped_by.criterion_hints` 对每个
+  未满足的判据给四类结论之一：`diverged`（指标发散，比如把 apoapsis 设到无穷）、`away`（越飞越远）、
+  `stalled`（几乎没动）、`slow`（按观测速度还得远超剩余时间）。这是改计划的建议，不是延长超时的理由。
+- **descent 的逐拍调试输出。** `fly_descent` 返回结果的 `debug` 字段每拍记录
+  `[t, phase, err_deg, gate, throttle, brake_ready]`（读不到姿态时 `err` 为 None，不是 0）。
+- **descent 失速诊断。** brake 相位中船在下降而姿态误差长时间不收敛时，先降级到原生 SAS 反推
+  （8 s），两个控制器都拧不动才带诊断报错中止（240 s）——不再无声地变成无动力自由落体
+  （真机观测：误差钉在 ~176° 整段下降）。船还在爬升时不计时：尾朝前翻转要打赢气动，
+  一个力矩轮赢不了，只有下落之后翻转才变得气动稳定。
+
+### Fixed and improved
+
+- **`autostage=true` 的 `mj_execute_node` 真正会分级了。** MechJeb 把自动分级上限存进存档：
+  以前某个飞行把上限设到 3 之后，执行器接手时认这个旧值，`stages_fired` 恒 0。现在认领分级器时
+  自动清零并在释放时还原。
+- **`autostage=true` 时 flameout 联锁默认放宽。** 分级接力本来就会经历引擎烧干，watch 不再被
+  flameout 在 1 秒内掊死。
+- **descent 的 coast 不再「预测来得及、实际飞不了」。** 以前 coast 只看「全推力预测能停住」，
+  不管船还没转到位、油门被指向门控扣着——预测用的推力根本没在烧。现在 coast 要求制动已就绪
+  （姿态已在指令 ±10° 内）；真实喷过制动之后 brake 阶段粘滞，不再回 coast 抖动。
+- **impact 联锁可刹停时不再拒飞。** 触地时间/速度触发联锁时先算净减速余量：引擎余量
+  ≥ 1.3× 需求就降级为事件 `impact_brakeable` 继续飞；不可刹停才停，并在 detail 里给行动建议
+  （「立刻全油门逆攻」）。
+- **descent 启动时拒绝无望的下坠。** `vs²/(2h)` 超出引擎净减速就 fail fast，报错给出
+  「先逆攻杀速或从更高交接」，不再跑完 53 秒才以坠毁收场。
+- **腿部署后镜像回写 gear action group。** `EventToggle` 只动腿不动开关：以前放完腿
+  `control.gear` 还是 False，任何读 action group 的东西（MJ、遥测）都以为腿没收着。现在
+  全放下 → True，全收起且是本次拨的 → False。
+
+### 真机 / 测试
+
+- 729 条离线测试通过（新增：判据 verdict 四类、impact 三分支、未对准不 coast、hopeless sink
+  拒启、gear 镜像回写）。
+- 真机验收：点火 → 10 km → 级 3 烧干 → 手动分级接力（2× 径向引擎）→ `fly_descent`
+  （`legs_alt_m=150`）→ 直立落在四条腿上，39 部件完好，0.03 m/s。
+- 复盘文档：`missions/20261203-223623-descent-legs-alt-m/RETRO.md`。
+
 ## 2.6.3 — 2026-11-30
 
 No new tools, no bridge change. Three edges in the leg reader and one in `astra step`.
