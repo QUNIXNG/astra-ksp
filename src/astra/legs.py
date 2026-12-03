@@ -72,7 +72,7 @@ def leg_parts(vessel: Any, max_age_s: float = _PARTS_CACHE_TTL_S) -> list[Any]:
     """
     cache = getattr(vessel, "_astra_leg_parts", None)
     now = time.monotonic()
-    if cache is not None and now - cache[1] <= max_age_s:
+    if cache is not None and max_age_s > 0 and now - cache[1] < max_age_s:
         try:
             if len(vessel.parts.all) == cache[2]:
                 return cache[0]
