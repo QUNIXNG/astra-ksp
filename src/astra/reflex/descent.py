@@ -222,6 +222,7 @@ class DescentGuidance:
         self.stop_ahead_m = 0.0  # predicted ground distance of the braking burn
         self.radius_m = math.inf  # body radius (centrifugal relief in the predictor)
         self._floor_at = float("-inf")
+        self.stage_dv_note: str | None = None  # thin-fuel warning from the hand-off pre-check
         self.phase = "coast"
         self.height_first = False  # braking height-first (the retrograde burn cannot hold the gate)
         self.legs_done = legs_alt_m is None
@@ -334,7 +335,37 @@ class DescentGuidance:
                                  f"{self.height(m):.0f} m above the ground needs {needed:.1f} m/s² net, the "
                                  f"engines deliver {avail:.1f} m/s² net",
                                  "burn retrograde to kill speed first, or hand over from a higher altitude")
+        self._check_stage_dv(m, a_max, g_s)
         self._cap_v_term(m, a_max)
+
+    def _check_stage_dv(self, m: dict, a_max: float, g_s: float) -> None:
+        """Fuel hand-off pre-check (#1, 2026-12-03): the current stage's remaining Δv must plausibly
+        cover the braking Δv (kill the speed, plus the gravity lost while braking). During a real
+        return (mission 20261203-223623) the deorbit stage was handed over still burning and ran dry
+        mid-coast, leaving no fuel for the brake. Unknown or NaN stage Δv is skipped, not guessed."""
+        if m["vertical_speed"] >= 0:
+            return
+        stage_dv = m.get("stage_dv")
+        if stage_dv is None or stage_dv != stage_dv or stage_dv <= 0:  # missing or NaN: cannot judge
+            return
+        speed = math.hypot(m["vertical_speed"], m.get("horizontal_speed") or 0.0)
+        if speed <= 0:
+            return
+        a_net = max((1.0 - self.reserve) * a_max - g_s, 1e-6)
+        needed_dv = speed + g_s * speed / a_net  # kill the speed + gravity losses over the brake time
+        if stage_dv < needed_dv:
+            raise AstraError(
+                f"the current stage's remaining Δv ({stage_dv:.0f} m/s) cannot cover the braking Δv "
+                f"(~{needed_dv:.0f} m/s: {speed:.0f} m/s of speed + gravity losses while braking at "
+                f"{a_net:.1f} m/s² net)",
+                "stage to the landing engine first (check its fuel via stage_dv), or land on "
+                "parachutes via fly_until")
+        if stage_dv < needed_dv * 1.25:  # enough to brake, thin for the terminal hover: warn, don't refuse
+            self.stage_dv_note = (
+                f"thin fuel margin: the current stage holds {stage_dv:.0f} m/s of Δv, the brake alone "
+                f"needs ~{needed_dv:.0f} m/s — the terminal hover may run it dry; consider staging first")
+        else:
+            self.stage_dv_note = None
 
     def height(self, m: dict) -> float:
         """Height of the vessel's lowest point above the ground directly below."""

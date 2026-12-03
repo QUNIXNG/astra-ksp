@@ -160,11 +160,16 @@ class Sim:
         hvec = (self.vel[0] - vs * up[0], self.vel[1] - vs * up[1])
         hs = math.hypot(*hvec)
         alt = r - self.body.radius_m
-        return {"altitude": alt, "surface_altitude": alt - self.body.terrain(self.lon()),
+        m = {"altitude": alt, "surface_altitude": alt - self.body.terrain(self.lon()),
                 "vertical_speed": vs, "horizontal_speed": hs, "surface_speed": math.hypot(*self.vel),
                 "local_g": self.body.mu / r ** 2, "mass": self.mass,
                 "available_thrust": self.lander.thrust_n if self.propellant > 0 else 0.0,
                 "situation": self.situation, "periapsis_altitude": -1.0, "ut": self.t}
+        # same rough stage Δv the telemetry probe reports (current stage = the lander's tank)
+        prop, isp, mass = self.propellant, self.lander.isp_s, self.mass
+        m["stage_propellant"] = prop
+        m["stage_dv"] = isp * G0 * math.log(mass / (mass - prop)) if 0 < prop < mass else 0.0
+        return m
 
     # -- dynamics ------------------------------------------------------------------------------
     def _slew(self, target: vec.Vec | None, dt: float) -> None:

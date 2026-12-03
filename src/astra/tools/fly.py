@@ -259,6 +259,8 @@ def fly_descent(
                  trace_points=20)
     report["phase_at_end"] = guide.phase
     report["touchdown"] = guide.touchdown
+    if guide.stage_dv_note:
+        report["stage_dv_warning"] = guide.stage_dv_note
     if guide.hovered_s:
         report["hover_to_cancel_drift_s"] = round(guide.hovered_s, 1)
     if guide.brake_held_s >= 0.05:

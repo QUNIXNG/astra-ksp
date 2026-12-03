@@ -137,6 +137,40 @@ def test_mispointed_handover_does_not_coast_through_the_turn():
     assert r.phase_log[1][1] == "brake" and r.phase_log[1][0] < 1.0, r.phase_log  # no coasting through the turn
 
 
+def test_start_refuses_dry_stage():
+    """#1 (2026-12-03, mission 20261203-223623): the deorbit stage was handed over with ~841 m/s of
+    Δv left, kept burning through the coast and ran dry before the brake; the descent then fell with
+    no fuel. The hand-off now refuses when the current stage's Δv cannot cover the brake."""
+    body = Body(terrain=flat, **MUN)
+    lander = Lander(mass_kg=6_770.0, thrust_n=60_000.0, propellant_kg=120.0, isp_s=345.0)  # ~39 m/s of Δv
+    sim = Sim(body, lander, altitude_m=10_000.0, lon_deg=0.0, horizontal_mps=200.0, vertical_mps=-150.0)
+    with pytest.raises(AstraError, match="cannot cover the braking"):
+        sim.run(guidance(reserve=0.05))
+
+
+def test_start_warns_on_thin_stage_dv():
+    """Enough Δv to brake but thin for the terminal hover: do not refuse, set the warning note."""
+    body = Body(terrain=flat, **MUN)
+    lander = Lander(mass_kg=6_770.0, thrust_n=60_000.0, propellant_kg=175.0, isp_s=345.0)  # ~92 m/s of Δv
+    sim = Sim(body, lander, altitude_m=1_200.0, lon_deg=0.0, horizontal_mps=0.0, vertical_mps=-60.0)
+    guide = guidance(reserve=0.05)
+    m = sim.metrics()
+    guide._check_stage_dv(m, a_max=60_000.0 / 6_770.0, g_s=m["local_g"])
+    assert guide.stage_dv_note and "thin fuel margin" in guide.stage_dv_note, guide.stage_dv_note
+
+
+def test_start_skips_stage_dv_check_when_unknown():
+    """No stage_dv in the metrics (older callers): the pre-check stays silent instead of guessing."""
+    body = Body(terrain=flat, **MUN)
+    lander = Lander(mass_kg=6_770.0, thrust_n=60_000.0, propellant_kg=120.0)
+    sim = Sim(body, lander, altitude_m=700.0, lon_deg=0.0, horizontal_mps=0.0, vertical_mps=-60.0)
+    m = sim.metrics()
+    m.pop("stage_dv")
+    guide = guidance(reserve=0.05)
+    guide._check_stage_dv(m, a_max=9.0, g_s=1.63)  # unit call: no refusal, no note
+    assert guide.stage_dv_note is None
+
+
 def test_start_refuses_a_hopeless_sink():
     """#3 (2026-12-01): fly_descent started happily on a descent its engines could not arrest and
     only reported the crash 53 s later; the kinematic floor now refuses the hand-over at once."""
