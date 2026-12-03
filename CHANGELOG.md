@@ -4,6 +4,23 @@ Newest first. Each release groups its entries under **Added**, **Breaking change
 **Fixed and improved** — scan the second one before upgrading, since it lists what an existing
 setup or a written prompt would have to change.
 
+## 2.8.0 — 2026-12-03
+
+No new tools, no bridge change. One hand-off guard from the same flight programme as 2.7.0.
+
+### Added
+
+- **`fly_descent` 交接前核对当前级余量。** 用当前级相 Δv（杀掉现有速度 + 制动期间的重力损失）
+  对比级剩余 Δv：不够就拒绝启动并提示「先分级或改伞降」——这正是 mission 20261203-223623 上
+  级 3 在 coast 中烧干、只能手动两次分级救场的缺口。余量够制动但偏薄（<1.25×）时照飞，
+  在结果的 `stage_dv_warning` 里提示末段悬停可能烧干。遥测里没有级 Δv 的调用方不受影响
+  （不猜，不拒）。
+
+### Breaking changes
+
+- 以前能从「当前级燃料不足」的状态启动 `fly_descent` 的脚本，现在会收到带建议的报错。
+  这是行为变更，报错信息里已给出替代方案。
+
 ## 2.7.0 — 2026-12-03
 
 No new tools, no bridge change. Five flight-proven safety fixes from the descent acceptance
