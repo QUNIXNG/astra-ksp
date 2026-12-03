@@ -700,6 +700,71 @@ def test_stall_abort_does_not_loop_on_a_failed_sas_switch():
     assert law._sas_tried and not law._sas_fallback  # one-shot, never re-tried
 
 
+def test_stall_abort_fires_before_a_short_impact_clock():
+    """Regression (review 2026-12-04): the 20 s floor let the guard wait out a fall that had less
+    than 20 s left — the abort fired after the ground did. Near the ground the guard now watches
+    recent progress instead: no improvement for 75% of the remaining fall aborts while fall remains."""
+    g = _descent_guidance(reserve=0.1, terminal_alt_m=40)
+    g.bottom = -1.0
+    law = DescentThrottle(g)
+    m = {"available_thrust": 60000.0, "mass": 3000.0, "local_g": 1.63, "horizontal_speed": 0.0,
+         "situation": "flying", "surface_altitude": 500.0, "surface_speed": 100.0,
+         "vertical_speed": -100.0, "ut": 1.0}  # 5 s to impact: the near-ground regime
+    stream = _Vec3Stream((200500.0, 0.0, 0.0), (-100.0, 0.0, 0.0), direction=(-1.0, 0.0, 0.0))
+    g.phase, g.brake_used = "brake", True
+    with pytest.raises(AstraError, match="no time left for an attitude recovery"):
+        for t in range(6):  # stuck at ~180 deg: grace hits 0.75*5 = 3.75 s on the 5th tick
+            law.update(stream, {**m, "ut": 1.0 + float(t)})
+
+
+def test_stall_budget_never_outlives_the_fall_far_above_the_ground():
+    """Far above the ground the debt deadline stays under half the impact clock, so the review
+    table's 100 s / 50 s / 25 s rows all abort with fall remaining."""
+    g = _descent_guidance(reserve=0.1, terminal_alt_m=40)
+    g.bottom = -1.0
+    law = DescentThrottle(g)
+    m = {"available_thrust": 60000.0, "mass": 3000.0, "local_g": 1.63, "horizontal_speed": 0.0,
+         "situation": "flying", "surface_altitude": 5000.0, "surface_speed": 100.0,
+         "vertical_speed": -100.0, "ut": 1.0}  # 50 s to impact: deadline 25 s
+    stream = _Vec3Stream((205000.0, 0.0, 0.0), (-100.0, 0.0, 0.0), direction=(-1.0, 0.0, 0.0))
+    g.phase, g.brake_used = "brake", True
+    with pytest.raises(AstraError, match="abort budget 25 s"):
+        for t in range(30):
+            law.update(stream, {**m, "ut": 1.0 + float(t)})
+
+
+class _Chute:
+    def __init__(self, safe="SAFE", state="STOWED"):
+        self.safe_state, self.state = type("E", (), {"name": safe})(), type("E", (), {"name": state})()
+        self.deployed = False
+
+    def deploy(self):
+        self.state = type("E", (), {"name": "SEMI_DEPLOYED"})()
+        self.deployed = True
+
+
+def test_chute_assist_confirms_canopies_actually_open():
+    """Regression (review 2026-12-04): deploy() accepting the command was counted as a deployed
+    chute; unsafe chutes must be skipped and assistance only claimed once a canopy is really open."""
+    g = _descent_guidance(reserve=0.1, terminal_alt_m=40)
+    g.chutes = True
+    g.bottom = -1.0
+    unsafe, stowed, open_chute = _Chute("UNSAFE"), _Chute(), _Chute("SAFE", "SEMI_DEPLOYED")
+    ctx = type("C", (), {"vessel": type("V", (), {"parts": type("P", (),
+                 {"parachutes": [unsafe, stowed, open_chute]})()})()})()
+    m = {"surface_altitude": 5000.0, "vertical_speed": -100.0}
+    assert g._can_assist_with_chutes(ctx, "no thrust", m)  # unsafe chute skipped, canopies confirm open
+    assert unsafe.state.name == "STOWED"  # the unsafe chute is never told
+    assert g.chute_assisted and "parachute(s) deployed" in g.chute_note
+
+    g2 = _descent_guidance(reserve=0.1, terminal_alt_m=40)
+    g2.chutes = True
+    refused = _Chute("NONE")  # e.g. no atmosphere: deploy accepts nothing
+    ctx2 = type("C", (), {"vessel": type("V", (), {"parts": type("P", (), {"parachutes": [refused]})()})()})()
+    assert g2._can_assist_with_chutes(ctx2, "no thrust", m) is False
+    assert not g2.chute_assisted
+
+
 def test_descent_throttle_never_gates_the_terminal_phase():
     g = _descent_guidance()
     g.bottom, g.phase = -3.0, "terminal"

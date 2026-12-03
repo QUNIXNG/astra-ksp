@@ -102,14 +102,24 @@ class _Vessel:
         class _Parts:
             all: list = []
 
+        class _ChuteState:
+            """Enum-like stub matching kRPC's named enums (state, safe_state)."""
+
+            def __init__(self, name):
+                self.name = name
+
         class _Chute:
-            """Parachute stub: deploy() flags the sim, whose drag then brakes the lander."""
+            """Parachute stub: a safe, stowed chute accepts deploy() and reports semi_deployed,
+            like the real kRPC Parachute does; the sim's drag then brakes the lander."""
 
             def __init__(self):
                 self.deployed = False
+                self.safe_state = _ChuteState("SAFE")
+                self.state = _ChuteState("STOWED")
 
             def deploy(self):
                 self.deployed = True
+                self.state = _ChuteState("SEMI_DEPLOYED")
                 if sim is not None:
                     sim.chutes_deployed = True
 

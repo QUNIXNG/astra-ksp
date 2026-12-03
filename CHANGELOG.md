@@ -4,6 +4,28 @@ Newest first. Each release groups its entries under **Added**, **Breaking change
 **Fixed and improved** — scan the second one before upgrading, since it lists what an existing
 setup or a written prompt would have to change.
 
+## 2.9.1 — 2026-12-04
+
+Review fixes for the chute-assist path and the stall guard (2026-12-04 review).
+
+### Fixed and improved
+
+- **失速预算不再超过剩余触地时间。** 远离地面时中止预算仍是「触地时间的一半」（20 s 下限只在
+  半个坠落已超过 20 s 时生效，因此预算永远不会大于坠落）；近地面改看「近期无进展」：误差
+  连续 75%×剩余触地时间无改善才中止——还在收敛的缓慢转向不受影响，真正卡死的船会在撞地前
+  被中止并提示「立刻全油门逆攻」。
+- **降落伞部署前查 `safe_state`，部署后确认真的开了。** 只有 `safe_state == SAFE` 且
+  `state ∈ {STOWED, ARMED}` 的伞才会收到 deploy 指令（UNSAFE/NONE——比如无大气——不再被
+  计入）；`chute_assisted` 只在至少一顶伞确认进入 semi_deployed/deployed 后才置位，确认轮询
+  不超过剩余触地时间的 30%。确认失败时拒绝照旧抛出，note 注明「接受了指令但没有一顶打开」。
+- **KSPAssembly 元数据同步到 2.3.0**（2.8.1 升版本时漏了这个属性）。
+
+### Known limits
+
+- 伞降的闭环仿真仍是**无大气天体 + 线性阻力模型**：它验证控制算法拿到额外阻力后的行为，
+  不代表原版 KSP 降落伞的部署规则与减速效果（Mun 无大气，真实伞降只在 Kerbin/Duna 等有大气
+  的天体成立）。实机伞降验收仍待做。
+
 ## 2.9.0 — 2026-12-04
 
 Parachute-assisted landings plus quality-of-life fixes exposed by the descent work.

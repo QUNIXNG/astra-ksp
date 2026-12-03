@@ -51,7 +51,7 @@ ALIGN_FULL_DEG = 10.0  # until the vessel first points this close to the braking
 PRE_ALIGN_ZERO_DEG = 45.0  # ...fades from full at ALIGN_FULL_DEG to none at this pointing error
 WRONG_WAY_DEG = (90.0, 135.0)  # once aligned, only thrust aimed against the command fades (full, none)
 STALL_MAX_S = 240.0  # stall abort ceiling when the time to impact is not the binding constraint
-STALL_MIN_S = 20.0  # never grant less than this much stall budget, whatever the impact clock says
+STALL_MIN_S = 20.0  # stall budget floor far from the ground (only binds when half the fall exceeds it)
 SAS_Q_LIMIT_PA = 20000.0  # above this dynamic pressure SAS cannot out-turn the airflow: do not pretend
 
 
@@ -313,33 +313,65 @@ class DescentGuidance:
         return d_sat + (t_avail - t_lin) * g * math.tan(math.radians(self.max_tilt))
 
     def _deploy_chutes(self, ctx) -> int:
-        """Tell every parachute to deploy; returns how many accepted. kRPC's deploy triggers semi- or
-        full deployment (whichever is safe at the current altitude/speed), drag then does the braking
-        the engines cannot."""
+        """Tell every safely-deployable parachute to deploy; returns how many accepted. A chute is
+        only told when kRPC reports its safe_state as SAFE (unsafe would risk tearing it off, NONE
+        usually means no atmosphere) and its state still STOWED or ARMED — counting bare deploy()
+        calls reported chutes that could never open as deployed (review 2026-12-04)."""
         told = 0
         try:
             for chute in ctx.vessel.parts.parachutes:
                 try:
-                    chute.deploy()
-                    told += 1
+                    safe = getattr(chute.safe_state, "name", str(chute.safe_state)).upper()
+                    if safe != "SAFE":
+                        continue
+                    state = getattr(chute.state, "name", str(chute.state)).upper()
+                    if state in ("STOWED", "ARMED"):
+                        chute.deploy()
+                        told += 1
                 except Exception:  # noqa: BLE001 - a chute that refuses is not a reason to crash the loop
                     continue
         except Exception:  # noqa: BLE001 - no parachute list: no chutes to deploy
             pass
         return told
 
-    def _can_assist_with_chutes(self, ctx, why: str) -> bool:
+    def _chutes_open(self, ctx) -> int:
+        """How many parachutes have actually left the stowed state (semi- or fully deployed).
+        deploy() accepting the command is not the same as a canopy in the airflow."""
+        try:
+            return sum(1 for c in ctx.vessel.parts.parachutes
+                       if getattr(c.state, "name", str(c.state)).upper() in ("SEMI_DEPLOYED", "DEPLOYED"))
+        except Exception:  # noqa: BLE001 - no readable chutes: nothing confirmed
+            return 0
+
+    def _can_assist_with_chutes(self, ctx, why: str, m: dict) -> bool:
         """Chute-assist path (2026-12): when the engines cannot make the landing and the caller opted in,
         deploy the parachutes instead of refusing — drag brakes, the descent law keeps flying, and the
         engines only cushion the terminal phase. Returns False (leaving the refusal to raise) when the
-        caller did not opt in or the vessel has no working parachute."""
+        caller did not opt in, the vessel has no working parachute, or no chute is confirmed open after
+        a short wait."""
         if not self.chutes:
             return False
+        open_before = self._chutes_open(ctx)  # canopies already in the airflow (e.g. from a previous
+        # assist attempt or a staging action): deploy() on them raises, but they still count
         told = self._deploy_chutes(ctx)
-        if told <= 0:
+        if told <= 0 and open_before <= 0:
+            return False
+        # Confirm the canopies actually opened before claiming assistance: poll past the ~1 s
+        # semi-deployment, and never wait past the remaining impact budget.
+        h = self.height(m)
+        vs = m.get("vertical_speed") or 0.0
+        budget = min(3.0, max(0.5, 0.3 * (h / max(1.0, -vs)))) if vs < 0 and h else 3.0
+        deadline = time.monotonic() + budget
+        open_n = max(open_before, self._chutes_open(ctx))
+        while open_n == 0 and time.monotonic() < deadline:
+            time.sleep(0.2)
+            open_n = self._chutes_open(ctx)
+        if open_n <= 0:
+            self.chute_note = (f"the engines cannot make this landing ({why}); {told} parachute(s) accepted "
+                               "the deploy command but none opened in time — do not count on them")
             return False
         self.chute_assisted = True
-        self.chute_note = (f"the engines cannot make this landing ({why}); {told} parachute(s) deployed — "
+        self.chute_note = (f"the engines cannot make this landing ({why}); {open_n} parachute(s) deployed — "
                            "drag brakes, the engines only cushion the terminal phase")
         return True
 
@@ -351,11 +383,11 @@ class DescentGuidance:
             self.radius_m = math.inf
         a_max = m["available_thrust"] / m["mass"] if m.get("mass") else 0.0
         if a_max <= 0:
-            if not self._can_assist_with_chutes(ctx, "no thrust is available"):
+            if not self._can_assist_with_chutes(ctx, "no thrust is available", m):
                 raise AstraError("no thrust available for the descent", "stage or activate the landing engine first")
         g_s = self._surface_g(m)
         if (1 - self.reserve) * a_max <= g_s:
-            if not self._can_assist_with_chutes(ctx, "thrust cannot even hold against gravity"):
+            if not self._can_assist_with_chutes(ctx, "thrust cannot even hold against gravity", m):
                 raise AstraError(f"usable thrust {(1 - self.reserve) * a_max:.2f} m/s² cannot hold against surface "
                                  f"gravity {g_s:.2f} m/s²", "lower the reserve, drop mass, or use a stronger engine")
         if m.get("situation") in ("orbiting", "escaping") and m.get("periapsis_altitude", 0) > 0:
@@ -372,7 +404,7 @@ class DescentGuidance:
             if needed > avail:
                 if not self._can_assist_with_chutes(ctx, f"arresting {-vs:.0f} m/s of sink {self.height(m):.0f} m "
                                                          f"above the ground needs {needed:.1f} m/s² net but the "
-                                                         f"engines deliver {avail:.1f} m/s² net"):
+                                                         f"engines deliver {avail:.1f} m/s² net", m):
                     raise AstraError(f"descent is beyond braking capability: arresting {-vs:.0f} m/s of sink "
                                      f"{self.height(m):.0f} m above the ground needs {needed:.1f} m/s² net, the "
                                      f"engines deliver {avail:.1f} m/s² net",
@@ -397,7 +429,7 @@ class DescentGuidance:
         needed_dv = speed + g_s * speed / a_net  # kill the speed + gravity losses over the brake time
         if stage_dv < needed_dv:
             if self._can_assist_with_chutes(ctx, f"the current stage's remaining Δv ({stage_dv:.0f} m/s) cannot "
-                                                 f"cover the braking Δv (~{needed_dv:.0f} m/s)"):
+                                                 f"cover the braking Δv (~{needed_dv:.0f} m/s)", m):
                 self.stage_dv_note = self.chute_note
             else:
                 raise AstraError(
@@ -708,13 +740,25 @@ class DescentThrottle(ThrottleLaw):
                     except Exception:  # noqa: BLE001 — SAS unavailable: let the stall abort below fire
                         pass
             # The abort must fire well before the vessel hits the ground, not after a fixed
-            # timeout: bound the allowed stall time by half the estimated time to impact.
+            # timeout. Far from the ground: bound the accumulated stall debt by half the
+            # estimated time to impact (20 s floor applies only where half the fall is already
+            # over 20 s, so the budget can never outlive the fall). Near the ground the debt can
+            # include earlier convergence, so judge *recent* progress instead: no improvement for
+            # 75% of the remaining fall means the vessel is genuinely stuck — abort while there
+            # is still fall left, instead of pretending a 20 s wait fits.
             h = m.get("surface_altitude")
-            if vs is not None and vs < 0 and h is not None:
-                t_impact = h / max(1.0, -vs)
-                deadline = max(STALL_MIN_S, min(STALL_MAX_S, 0.5 * t_impact))
-            else:
+            t_impact = (h / max(1.0, -vs)) if (vs is not None and vs < 0 and h is not None) else None
+            if t_impact is not None and t_impact < 2 * STALL_MIN_S:
+                if self._stall_s >= 0.75 * t_impact:
+                    raise AstraError(
+                        f"descent aborted: attitude error ~{err:.0f} deg with no progress for "
+                        f"~{self._stall_s:.0f} s and only ~{t_impact:.0f} s to impact — no time left "
+                        f"for an attitude recovery; burn retrograde at full throttle now")
+                deadline = math.inf  # near the ground the grace check above is the guard
+            elif t_impact is None:
                 deadline = 60.0  # no reliable sink reading: conservative default, well under the old 240
+            else:
+                deadline = max(STALL_MIN_S, min(STALL_MAX_S, 0.5 * t_impact))  # no sink reading: conservative 60, well under the old 240
             if self._stall_total_s >= deadline:
                 head = (f"descent aborted: the attitude controller is not turning the vessel toward "
                         f"the braking direction (error stuck at ~{err:.0f} deg for "
