@@ -843,6 +843,7 @@ modeled (it only helps). For parachute landings use fly_until instead.
 | `legs_alt_m` | no | Deploy landing legs when the vessel's lowest point is below this height above the ground (null: leave them as they are). |
 | `max_game_s` | no | Game-time safety bound for the whole descent, including the coast, hover and the settle after contact. On timeout the throttle is cut in the air: size it from compute_descent with margin. |
 | `debug` | no | Record the per-tick attitude/throttle debug log (t, phase, pointing error, gate, throttle) in the result's debug field — up to 600 rows for diagnosing a landing that went wrong. Off by default: it is pure ballast on a flight you expect to succeed. |
+| `chutes` | no | Parachute-assisted landing: when the pre-check finds the engines cannot make the descent (no thrust, thrust below surface gravity, sink beyond braking capability, or the current stage's Δv short of the brake), deploy every parachute instead of refusing, and fly the descent law anyway — drag brakes, the engines only cushion the terminal phase. Without this the refusal raises as before. The result gains chute_assisted/chute_note when a deployment happened. Verify the craft actually carries parachutes before relying on this. |
 
 ## autopilot
 

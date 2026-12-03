@@ -225,6 +225,13 @@ def fly_descent(
         "Record the per-tick attitude/throttle debug log (t, phase, pointing error, gate, throttle) in the "
         "result's debug field — up to 600 rows for diagnosing a landing that went wrong. Off by default: "
         "it is pure ballast on a flight you expect to succeed."))] = False,
+    chutes: Annotated[bool, Field(description=(
+        "Parachute-assisted landing: when the pre-check finds the engines cannot make the descent (no thrust, "
+        "thrust below surface gravity, sink beyond braking capability, or the current stage's Δv short of the "
+        "brake), deploy every parachute instead of refusing, and fly the descent law anyway — drag brakes, the "
+        "engines only cushion the terminal phase. Without this the refusal raises as before. The result gains "
+        "chute_assisted/chute_note when a deployment happened. Verify the craft actually carries parachutes "
+        "before relying on this."))] = False,
 ) -> dict:
     """Fly a powered landing from a descending trajectory to touchdown.
 
@@ -255,7 +262,8 @@ def fly_descent(
     modeled (it only helps). For parachute landings use fly_until instead.
     """
     guide = DescentGuidance(touchdown_mps, throttle_reserve, terminal_alt_m, terminal_rate, max_tilt_deg,
-                            tilt_gain_deg_per_mps, sink_gain, legs_alt_m, drift_max_mps=touchdown_drift_mps)
+                            tilt_gain_deg_per_mps, sink_gain, legs_alt_m, drift_max_mps=touchdown_drift_mps,
+                            chutes=chutes)
     tlaw = DescentThrottle(guide, debug=debug)
     report = fly(throttle_law=tlaw, attitude_law=DescentAttitude(tlaw), exit_throttle="cut",
                  interlocks={"impact": None, "soi_change": False, "loss_of_control": None},
@@ -265,6 +273,9 @@ def fly_descent(
     report["touchdown"] = guide.touchdown
     if guide.stage_dv_note:
         report["stage_dv_warning"] = guide.stage_dv_note
+    if guide.chute_assisted:
+        report["chute_assisted"] = True
+        report["chute_note"] = guide.chute_note
     if guide.hovered_s:
         report["hover_to_cancel_drift_s"] = round(guide.hovered_s, 1)
     if guide.brake_held_s >= 0.05:

@@ -155,7 +155,7 @@ def test_start_warns_on_thin_stage_dv():
     sim = Sim(body, lander, altitude_m=1_200.0, lon_deg=0.0, horizontal_mps=0.0, vertical_mps=-60.0)
     guide = guidance(reserve=0.05)
     m = sim.metrics()
-    guide._check_stage_dv(m, a_max=60_000.0 / 6_770.0, g_s=m["local_g"])
+    guide._check_stage_dv(None, m, a_max=60_000.0 / 6_770.0, g_s=m["local_g"])  # ctx=None: chutes not in play
     assert guide.stage_dv_note and "thin fuel margin" in guide.stage_dv_note, guide.stage_dv_note
 
 
@@ -167,7 +167,7 @@ def test_start_skips_stage_dv_check_when_unknown():
     m = sim.metrics()
     m.pop("stage_dv")
     guide = guidance(reserve=0.05)
-    guide._check_stage_dv(m, a_max=9.0, g_s=1.63)  # unit call: no refusal, no note
+    guide._check_stage_dv(None, m, a_max=9.0, g_s=1.63)  # ctx=None, no chutes: no refusal, no note
     assert guide.stage_dv_note is None
 
 
@@ -193,3 +193,41 @@ def test_touchdown_settles_on_sas_with_the_engine_off():
     assert not r.autopilot_engaged and r.sas
     assert "SAS holding the settled attitude" in r.attitude_report
     assert r.legs_h_m is not None and 39.0 < r.legs_h_m <= 40.0
+
+
+def test_chute_assist_turns_a_hopeless_sink_into_a_landing():
+    """#2 (2026-12): the engines cannot arrest the sink and pre-chutes there was nothing to do but
+    refuse and crash. With chutes=True the refusal deploys the parachutes instead; drag brakes and
+    the descent law cushions the terminal phase, so the lander still touches down soft."""
+    body = Body(terrain=flat, **MUN)
+    # drag tuned so the chute alone settles at ~8 m/s: k = m * g / v_term
+    lander = Lander(mass_kg=6_770.0, thrust_n=60_000.0, propellant_kg=3_700.0,
+                    chute_drag_n=6_770.0 * 1.63 / 5.5)
+    sim = Sim(body, lander, altitude_m=1_200.0, lon_deg=0.0, horizontal_mps=0.0, vertical_mps=-250.0)
+    guide = guidance(reserve=0.05, terminal_alt_m=40.0, chutes=True)
+    r = sim.run(guide)
+    assert sim.chutes_deployed, "the hopeless sink must deploy the chutes"
+    assert guide.chute_assisted and guide.chute_note, guide.chute_note
+    assert r.contact and abs(r.vertical_mps) <= 6.5, r  # the engines still cushion the touchdown
+    assert r.soft, r
+
+
+def test_chute_assist_requires_the_craft_to_carry_chutes():
+    """chutes=True on a craft without parachutes: the refusal must still fire, not pretend."""
+    body = Body(terrain=flat, **MUN)
+    lander = Lander(mass_kg=6_770.0, thrust_n=60_000.0, propellant_kg=3_700.0)  # chute_drag_n 0: no chutes
+    sim = Sim(body, lander, altitude_m=700.0, lon_deg=0.0, horizontal_mps=0.0, vertical_mps=-250.0)
+    with pytest.raises(AstraError, match="beyond braking capability"):
+        sim.run(guidance(reserve=0.05, chutes=True))
+
+
+def test_chute_assist_covers_a_dry_stage():
+    """A hand-off whose current stage cannot cover the braking Δv deploys the chutes instead of
+    refusing, when the caller opted in."""
+    body = Body(terrain=flat, **MUN)
+    lander = Lander(mass_kg=6_770.0, thrust_n=60_000.0, propellant_kg=120.0, isp_s=345.0,  # ~39 m/s of Δv
+                    chute_drag_n=6_770.0 * 1.63 / 8.0)
+    sim = Sim(body, lander, altitude_m=10_000.0, lon_deg=0.0, horizontal_mps=200.0, vertical_mps=-150.0)
+    guide = guidance(reserve=0.05, chutes=True)
+    sim.run(guide)
+    assert sim.chutes_deployed and guide.chute_assisted, guide.chute_note

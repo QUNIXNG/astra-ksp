@@ -659,6 +659,47 @@ def test_descent_throttle_gates_braking_on_pointing():
                       {**m, "ut": 13.0}) == pytest.approx(thr)
 
 
+def test_stall_guard_ignores_a_climb_and_counts_a_sink():
+    """Regression (review 2026-12-03): the stall timer read a nested telemetry key that does not
+    exist in read_extended's flat metrics, so vs was always None and the climb exemption never
+    applied — a climbing vessel could accumulate stall time and trip the SAS fallback."""
+    g = _descent_guidance(reserve=0.1, terminal_alt_m=40)
+    g.bottom = -1.0
+    law = DescentThrottle(g)
+    base = {"available_thrust": 60000.0, "mass": 3000.0, "local_g": 1.63, "horizontal_speed": 0.0,
+            "situation": "flying", "surface_altitude": 5000.0, "surface_speed": 100.0,
+            "vertical_speed": 50.0, "ut": 1.0}
+    pos, vel = (205000.0, 0.0, 0.0), (100.0, 0.0, 0.0)
+    stream = _Vec3Stream(pos, vel, direction=(-1.0, 0.0, 0.0))  # nose down while retrograde is up: err ~180°
+    g.phase, g.brake_used = "brake", True  # high up: step() would coast; pin the brake phase
+    for t in range(60):
+        law.update(stream, {**base, "ut": 1.0 + float(t)})  # climbing: no abort, no stall debt
+    assert law._stall_total_s == 0.0
+
+    falling = {**base, "vertical_speed": -100.0, "ut": 1.0}
+    falling_stream = _Vec3Stream(pos, (-100.0, 0.0, 0.0), direction=(-1.0, 0.0, 0.0))  # now retrograde is up
+    with pytest.raises(AstraError, match="abort budget"):
+        for t in range(40):  # sink of 5000 m at 100 m/s: budget 25 s, aborts around t=24
+            law.update(falling_stream, {**falling, "ut": 61.0 + float(t)})  # the clock keeps running from the climb loop
+
+
+def test_stall_abort_does_not_loop_on_a_failed_sas_switch():
+    """Regression (review 2026-12-03): a failed SAS hand-off reset the grace timer every 8 s, so
+    the abort could never fire; the total stall time must survive the SAS attempt."""
+    g = _descent_guidance(reserve=0.1, terminal_alt_m=40)
+    g.bottom = -1.0
+    law = DescentThrottle(g)
+    m = {"available_thrust": 60000.0, "mass": 3000.0, "local_g": 1.63, "horizontal_speed": 0.0,
+         "situation": "flying", "surface_altitude": 5000.0, "surface_speed": 100.0,
+         "vertical_speed": -100.0, "ut": 1.0, "dynamic_pressure": 30000.0}  # q > limit: SAS skipped
+    stream = _Vec3Stream((205000.0, 0.0, 0.0), (-100.0, 0.0, 0.0), direction=(-1.0, 0.0, 0.0))
+    g.phase, g.brake_used = "brake", True
+    with pytest.raises(AstraError, match="q=30000 Pa"):
+        for t in range(40):
+            law.update(stream, {**m, "ut": 1.0 + float(t)})
+    assert law._sas_tried and not law._sas_fallback  # one-shot, never re-tried
+
+
 def test_descent_throttle_never_gates_the_terminal_phase():
     g = _descent_guidance()
     g.bottom, g.phase = -3.0, "terminal"

@@ -50,6 +50,7 @@ class Lander:
     bottom_m: float = -3.0  # lowest point below the centre of mass when upright
     propellant_kg: float = 4000.0
     slew_dps: float | None = None  # attitude turn rate limit (deg/s); None: the pointing follows the autopilot
+    chute_drag_n: float = 0.0  # drag per m/s of speed once the chutes are deployed (N per m/s)
 
 
 @dataclass
@@ -93,13 +94,27 @@ class _Control:
 
 
 class _Vessel:
-    def __init__(self):
+    def __init__(self, sim: "Sim" | None = None):
         self.control = _Control()
         self.auto_pilot = _AutoPilot()
         self.position = self.velocity = self.direction = None  # read through _Ctx.stream
 
         class _Parts:
             all: list = []
+
+        class _Chute:
+            """Parachute stub: deploy() flags the sim, whose drag then brakes the lander."""
+
+            def __init__(self):
+                self.deployed = False
+
+            def deploy(self):
+                self.deployed = True
+                if sim is not None:
+                    sim.chutes_deployed = True
+
+        # chutes live on parts.parachutes, like kRPC exposes them (vessel.parts.parachutes)
+        _Parts.parachutes = [_Chute()] if sim is not None and sim.lander.chute_drag_n else []
         self.parts = _Parts()
 
 
@@ -108,7 +123,7 @@ class _Ctx:
 
     def __init__(self, sim: "Sim"):
         self.sim = sim
-        self.vessel = _Vessel()
+        self.vessel = _Vessel(sim)
         self.brf = self.srf = None
         self.body = sim.body
 
@@ -132,6 +147,7 @@ class Sim:
                  horizontal_mps: float, vertical_mps: float, retrograde: bool = True,
                  pointing_off_deg: float = 0.0):
         self.body, self.lander = body, lander
+        self.chutes_deployed = False  # flipped by the parachute stub when the guidance deploys
         r = body.radius_m + altitude_m
         a = math.radians(lon_deg)
         up = (math.cos(a), math.sin(a))
@@ -185,8 +201,15 @@ class Sim:
     def _advance(self, thr: float, dt: float) -> None:
         thrust = max(0.0, min(1.0, thr)) * (self.lander.thrust_n if self.propellant > 0 else 0.0)
         r = math.hypot(*self.pos)
-        ax = -self.body.mu * self.pos[0] / r ** 3 + thrust / self.mass * math.cos(self.pointing)
-        az = -self.body.mu * self.pos[1] / r ** 3 + thrust / self.mass * math.sin(self.pointing)
+        speed = math.hypot(*self.vel)
+        if speed > 0.01 and self.chutes_deployed:  # drag opposes the velocity, like a chute does
+            drag = self.lander.chute_drag_n * speed
+            drag_ax = -drag * self.vel[0] / speed / self.mass
+            drag_az = -drag * self.vel[1] / speed / self.mass
+        else:
+            drag_ax = drag_az = 0.0
+        ax = -self.body.mu * self.pos[0] / r ** 3 + thrust / self.mass * math.cos(self.pointing) + drag_ax
+        az = -self.body.mu * self.pos[1] / r ** 3 + thrust / self.mass * math.sin(self.pointing) + drag_az
         self.vel = (self.vel[0] + ax * dt, self.vel[1] + az * dt)
         self.pos = (self.pos[0] + self.vel[0] * dt, self.pos[1] + self.vel[1] * dt)
         burn = min(thrust / (self.lander.isp_s * G0) * dt, self.propellant)
@@ -264,9 +287,10 @@ class Sim:
 def guidance(**overrides) -> DescentGuidance:
     """The guidance with the parameters the Mun showcase flights used, overridable."""
     args = dict(touchdown_mps=1.5, reserve=0.2, terminal_alt_m=150.0, terminal_rate=0.15, max_tilt_deg=30.0,
-                tilt_gain_deg_per_mps=10.0, sink_gain=0.8, legs_alt_m=None, drift_max_mps=0.5)
+                tilt_gain_deg_per_mps=10.0, sink_gain=0.8, legs_alt_m=None, drift_max_mps=0.5, chutes=False)
     args.update(overrides)
     reserve = args.pop("reserve")
     return DescentGuidance(args.pop("touchdown_mps"), reserve, args.pop("terminal_alt_m"), args.pop("terminal_rate"),
                            args.pop("max_tilt_deg"), args.pop("tilt_gain_deg_per_mps"), args.pop("sink_gain"),
-                           args.pop("legs_alt_m"), drift_max_mps=args.pop("drift_max_mps"))
+                           args.pop("legs_alt_m"), drift_max_mps=args.pop("drift_max_mps"),
+                           chutes=args.pop("chutes"))

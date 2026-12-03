@@ -50,6 +50,9 @@ PREDICT_COARSE_AFTER_S = 180.0  # after this much burn time the predictor steps 
 ALIGN_FULL_DEG = 10.0  # until the vessel first points this close to the braking command, the brake...
 PRE_ALIGN_ZERO_DEG = 45.0  # ...fades from full at ALIGN_FULL_DEG to none at this pointing error
 WRONG_WAY_DEG = (90.0, 135.0)  # once aligned, only thrust aimed against the command fades (full, none)
+STALL_MAX_S = 240.0  # stall abort ceiling when the time to impact is not the binding constraint
+STALL_MIN_S = 20.0  # never grant less than this much stall budget, whatever the impact clock says
+SAS_Q_LIMIT_PA = 20000.0  # above this dynamic pressure SAS cannot out-turn the airflow: do not pretend
 
 
 def _f(x) -> bool:
@@ -188,7 +191,7 @@ class DescentGuidance:
 
     def __init__(self, touchdown_mps: float, reserve: float, terminal_alt_m: float, terminal_rate: float,
                  max_tilt_deg: float, tilt_gain_deg_per_mps: float, sink_gain: float, legs_alt_m: float | None,
-                 drift_max_mps: float):
+                 drift_max_mps: float, chutes: bool = False):
         if touchdown_mps <= 0 or terminal_alt_m <= 0 or drift_max_mps <= 0:
             raise AstraError("touchdown_mps, terminal_alt_m and touchdown_drift_mps must be positive")
         if not 0 <= reserve < 0.9:
@@ -198,6 +201,9 @@ class DescentGuidance:
                              "without tilt the terminal phase can never cancel drift and would hover until "
                              "the tank is empty")
         self.vt, self.reserve, self.h_term = touchdown_mps, reserve, terminal_alt_m
+        self.chutes = chutes  # parachute-assisted: when the engines cannot make the landing, deploy them
+        self.chute_assisted = False  # set when a refusal was turned into a chute deployment
+        self.chute_note: str | None = None
         self.rate, self.max_tilt, self.k_tilt = terminal_rate, max_tilt_deg, tilt_gain_deg_per_mps
         self.k_sink, self.legs_alt = sink_gain, legs_alt_m
         self.drift_max = drift_max_mps
@@ -306,6 +312,37 @@ class DescentGuidance:
             return self.drift_max * math.exp(lam * t_avail)
         return d_sat + (t_avail - t_lin) * g * math.tan(math.radians(self.max_tilt))
 
+    def _deploy_chutes(self, ctx) -> int:
+        """Tell every parachute to deploy; returns how many accepted. kRPC's deploy triggers semi- or
+        full deployment (whichever is safe at the current altitude/speed), drag then does the braking
+        the engines cannot."""
+        told = 0
+        try:
+            for chute in ctx.vessel.parts.parachutes:
+                try:
+                    chute.deploy()
+                    told += 1
+                except Exception:  # noqa: BLE001 - a chute that refuses is not a reason to crash the loop
+                    continue
+        except Exception:  # noqa: BLE001 - no parachute list: no chutes to deploy
+            pass
+        return told
+
+    def _can_assist_with_chutes(self, ctx, why: str) -> bool:
+        """Chute-assist path (2026-12): when the engines cannot make the landing and the caller opted in,
+        deploy the parachutes instead of refusing — drag brakes, the descent law keeps flying, and the
+        engines only cushion the terminal phase. Returns False (leaving the refusal to raise) when the
+        caller did not opt in or the vessel has no working parachute."""
+        if not self.chutes:
+            return False
+        told = self._deploy_chutes(ctx)
+        if told <= 0:
+            return False
+        self.chute_assisted = True
+        self.chute_note = (f"the engines cannot make this landing ({why}); {told} parachute(s) deployed — "
+                           "drag brakes, the engines only cushion the terminal phase")
+        return True
+
     def start(self, ctx: Ctx, m: dict) -> None:
         self._measure_bottom(ctx, self._now(m))
         try:
@@ -314,11 +351,13 @@ class DescentGuidance:
             self.radius_m = math.inf
         a_max = m["available_thrust"] / m["mass"] if m.get("mass") else 0.0
         if a_max <= 0:
-            raise AstraError("no thrust available for the descent", "stage or activate the landing engine first")
+            if not self._can_assist_with_chutes(ctx, "no thrust is available"):
+                raise AstraError("no thrust available for the descent", "stage or activate the landing engine first")
         g_s = self._surface_g(m)
         if (1 - self.reserve) * a_max <= g_s:
-            raise AstraError(f"usable thrust {(1 - self.reserve) * a_max:.2f} m/s² cannot hold against surface "
-                             f"gravity {g_s:.2f} m/s²", "lower the reserve, drop mass, or use a stronger engine")
+            if not self._can_assist_with_chutes(ctx, "thrust cannot even hold against gravity"):
+                raise AstraError(f"usable thrust {(1 - self.reserve) * a_max:.2f} m/s² cannot hold against surface "
+                                 f"gravity {g_s:.2f} m/s²", "lower the reserve, drop mass, or use a stronger engine")
         if m.get("situation") in ("orbiting", "escaping") and m.get("periapsis_altitude", 0) > 0:
             raise AstraError("the vessel is not on a descending trajectory (periapsis above the surface)",
                              "deorbit first (compute_maneuver kind=deorbit_to_periapsis), then call fly_descent")
@@ -331,14 +370,17 @@ class DescentGuidance:
             needed = vs * vs / (2.0 * self.height(m))
             avail = (1 - self.reserve) * a_max - g_s
             if needed > avail:
-                raise AstraError(f"descent is beyond braking capability: arresting {-vs:.0f} m/s of sink "
-                                 f"{self.height(m):.0f} m above the ground needs {needed:.1f} m/s² net, the "
-                                 f"engines deliver {avail:.1f} m/s² net",
-                                 "burn retrograde to kill speed first, or hand over from a higher altitude")
-        self._check_stage_dv(m, a_max, g_s)
+                if not self._can_assist_with_chutes(ctx, f"arresting {-vs:.0f} m/s of sink {self.height(m):.0f} m "
+                                                         f"above the ground needs {needed:.1f} m/s² net but the "
+                                                         f"engines deliver {avail:.1f} m/s² net"):
+                    raise AstraError(f"descent is beyond braking capability: arresting {-vs:.0f} m/s of sink "
+                                     f"{self.height(m):.0f} m above the ground needs {needed:.1f} m/s² net, the "
+                                     f"engines deliver {avail:.1f} m/s² net",
+                                     "burn retrograde to kill speed first, or hand over from a higher altitude")
+        self._check_stage_dv(ctx, m, a_max, g_s)
         self._cap_v_term(m, a_max)
 
-    def _check_stage_dv(self, m: dict, a_max: float, g_s: float) -> None:
+    def _check_stage_dv(self, ctx: Ctx, m: dict, a_max: float, g_s: float) -> None:
         """Fuel hand-off pre-check (#1, 2026-12-03): the current stage's remaining Δv must plausibly
         cover the braking Δv (kill the speed, plus the gravity lost while braking). During a real
         return (mission 20261203-223623) the deorbit stage was handed over still burning and ran dry
@@ -354,17 +396,21 @@ class DescentGuidance:
         a_net = max((1.0 - self.reserve) * a_max - g_s, 1e-6)
         needed_dv = speed + g_s * speed / a_net  # kill the speed + gravity losses over the brake time
         if stage_dv < needed_dv:
-            raise AstraError(
-                f"the current stage's remaining Δv ({stage_dv:.0f} m/s) cannot cover the braking Δv "
-                f"(~{needed_dv:.0f} m/s: {speed:.0f} m/s of speed + gravity losses while braking at "
-                f"{a_net:.1f} m/s² net)",
-                "stage to the landing engine first (check its fuel via stage_dv), or land on "
-                "parachutes via fly_until")
-        if stage_dv < needed_dv * 1.25:  # enough to brake, thin for the terminal hover: warn, don't refuse
+            if self._can_assist_with_chutes(ctx, f"the current stage's remaining Δv ({stage_dv:.0f} m/s) cannot "
+                                                 f"cover the braking Δv (~{needed_dv:.0f} m/s)"):
+                self.stage_dv_note = self.chute_note
+            else:
+                raise AstraError(
+                    f"the current stage's remaining Δv ({stage_dv:.0f} m/s) cannot cover the braking Δv "
+                    f"(~{needed_dv:.0f} m/s: {speed:.0f} m/s of speed + gravity losses while braking at "
+                    f"{a_net:.1f} m/s² net)",
+                    "stage to the landing engine first (check its fuel via stage_dv), or land on "
+                    "parachutes via fly_until with chutes=True in fly_descent")
+        if stage_dv < needed_dv * 1.25 and not self.chute_assisted:  # enough to brake, thin for the terminal hover: warn, don't refuse
             self.stage_dv_note = (
                 f"thin fuel margin: the current stage holds {stage_dv:.0f} m/s of Δv, the brake alone "
                 f"needs ~{needed_dv:.0f} m/s — the terminal hover may run it dry; consider staging first")
-        else:
+        elif not self.chute_assisted:
             self.stage_dv_note = None
 
     def height(self, m: dict) -> float:
@@ -571,8 +617,10 @@ class DescentThrottle(ThrottleLaw):
         self.debug = debug  # per-tick debug_log is diagnostic ballast on a normal flight: opt in
         self.debug_log: list[list] = []  # per-tick (t, phase, err deg, gate, thr, brake_ready); None err = reading failed
         self._stall_best_err: float | None = None  # smallest brake-phase err seen; stuck autopilot detector
-        self._stall_s = 0.0
+        self._stall_s = 0.0  # grace window since the last sign of progress (or the SAS switch)
+        self._stall_total_s = 0.0  # accumulated brake-phase stall time; survives SAS attempts
         self._sas_fallback = False  # handed rotation control to stock SAS retrograde
+        self._sas_tried = False  # one-shot: never re-try SAS after a failed switch
 
     def start(self, ctx, m):
         self.g.start(ctx, m)
@@ -628,34 +676,62 @@ class DescentThrottle(ThrottleLaw):
         # (vs > 0) a tail-first flip fights the airflow, which one reaction wheel cannot win — the
         # flip only becomes aerodynamically stable once the vessel falls, so stall time only counts
         # from there.
-        vs = m.get("velocity", {}).get("vertical_mps")
+        vs = m.get("vertical_speed")  # read_extended is flat; the nested telemetry key does not exist here
         if self.g.phase == "brake" and err is not None and err > 2 * ALIGN_FULL_DEG and (vs is None or vs <= 0):
             if self._stall_best_err is None or err < self._stall_best_err - 2.0:
                 self._stall_best_err = err
                 self._stall_s = 0.0
-                self._sas_fallback = False
+                self._stall_total_s *= 0.5  # real progress: halve the accumulated stall debt
             else:
-                self._stall_s += max(0.0, now - (self._last_now or now))
+                dt = max(0.0, now - (self._last_now or now))
+                self._stall_s += dt
+                self._stall_total_s += dt
             # Degrade gracefully before aborting: the kRPC autopilot can report engaged while never
             # actually steering (observed twice: err pinned at ~170 deg for the whole descent). The
             # stock SAS retrograde mode steers without kRPC, so hand it rotation control first and
-            # only fail once neither controller turns the vessel.
-            if self._stall_s >= 8.0 and not self._sas_fallback:
-                self._sas_fallback = True
-                try:
-                    ctx.vessel.auto_pilot.engaged = False
-                    ctx.vessel.control.sas = True
-                    ctx.vessel.control.sas_mode = ctx.vessel.control.sas_mode.retrograde
-                except Exception:  # noqa: BLE001 — SAS unavailable: let the stall abort below fire
-                    self._sas_fallback = False
-                self._stall_best_err, self._stall_s = err, 0.0  # restart the grace window on SAS
-            if self._stall_s >= 240.0:
-                raise AstraError(
-                    f"descent aborted: the attitude controller is not turning the vessel toward the "
-                    f"braking direction (error stuck at ~{err:.0f} deg for {self._stall_s:.0f} s while "
-                    f"descending; {'SAS retrograde fallback also failed' if self._sas_fallback else 'likely the autopilot failed to engage'}")
+            # only fail once neither controller turns the vessel. At high dynamic pressure the
+            # airflow outruns SAS anyway (one wheel against MN·m of aero torque), so do not pretend
+            # it can rescue the descent there.
+            q = m.get("dynamic_pressure")
+            if self._stall_s >= 8.0 and not self._sas_tried:
+                self._sas_tried = True
+                self._sas_fallback = False
+                if q is not None and q > SAS_Q_LIMIT_PA:
+                    pass  # hopeless: SAS cannot out-turn the airflow, go straight to the abort
+                else:
+                    try:
+                        ctx.vessel.auto_pilot.engaged = False
+                        ctx.vessel.control.sas = True
+                        ctx.vessel.control.sas_mode = ctx.vessel.control.sas_mode.retrograde
+                        self._sas_fallback = True
+                        self._stall_s = 0.0  # fresh grace window for the SAS to work
+                    except Exception:  # noqa: BLE001 — SAS unavailable: let the stall abort below fire
+                        pass
+            # The abort must fire well before the vessel hits the ground, not after a fixed
+            # timeout: bound the allowed stall time by half the estimated time to impact.
+            h = m.get("surface_altitude")
+            if vs is not None and vs < 0 and h is not None:
+                t_impact = h / max(1.0, -vs)
+                deadline = max(STALL_MIN_S, min(STALL_MAX_S, 0.5 * t_impact))
+            else:
+                deadline = 60.0  # no reliable sink reading: conservative default, well under the old 240
+            if self._stall_total_s >= deadline:
+                head = (f"descent aborted: the attitude controller is not turning the vessel toward "
+                        f"the braking direction (error stuck at ~{err:.0f} deg for "
+                        f"{self._stall_total_s:.0f} s, abort budget {deadline:.0f} s")
+                if vs is not None and h is not None:
+                    head += f", ~{t_impact:.0f} s to impact"
+                if not self._sas_tried:
+                    why = "the abort fired before the SAS fallback window elapsed"
+                elif q is not None and q > SAS_Q_LIMIT_PA:
+                    why = f"SAS cannot steer at q={q:.0f} Pa (>{SAS_Q_LIMIT_PA:.0f}); both controllers failed"
+                elif not self._sas_fallback:
+                    why = "the SAS retrograde switch itself failed"
+                else:
+                    why = "SAS retrograde fallback also failed"
+                raise AstraError(f"{head}; {why})")
         else:
-            self._stall_best_err, self._stall_s = None, 0.0
+            self._stall_best_err, self._stall_s, self._stall_total_s = None, 0.0, 0.0
             if getattr(self, "_sas_fallback", False):
                 self._sas_fallback = False  # turned again: the fallback served its purpose
         if self.debug and len(self.debug_log) < 600:
