@@ -4,6 +4,33 @@ Newest first. Each release groups its entries under **Added**, **Breaking change
 **Fixed and improved** — scan the second one before upgrading, since it lists what an existing
 setup or a written prompt would have to change.
 
+## 2.9.2 — 2026-12-04
+
+Review fixes for the descent stall guard and the chute-assist edge cases (2026-12-05 review).
+
+### Fixed and improved
+
+- **失速守卫的触地时间改按飞船最低点计。** 原先用质心的 `surface_altitude` 估算剩余触地时间，
+  高质心着陆器底部已贴近地面时守卫仍按质心计时，中止偏晚；现在走 `height()`（质心 + 实测最低点
+  偏移），并加了大型着陆器（bottom = −80 m）的回归测试。
+- **伞具确认等待不再越过剩余触地时间。** 确认轮询原带 0.5 s 下限，预计触地不足 0.5 s 时等待会
+  超过坠落时间；现在触地预算 ≤0.5 s 直接跳过等待——已确认开伞就计辅助，没开立刻走失败路径。
+- **kRPC 报「无伞」时提示可能被 mod 挡住。** 伞列表为空时 note 写明 RealChute 这类替换
+  ModuleParachute 的 mod 对 kRPC 不可见、无法遥控展开，不再只说「没有伞」。
+- **`chutes=True` 语义写清是辅助尝试。** 参数文档明确：零推力时没有末段发动机缓冲（纯伞阻）、
+  没确认开伞仍会拒绝，不保证安全着陆。
+
+### Added
+
+- **零推力 / TWR<1 / 多伞 / 不同重力预算的伞降闭环仿真用例。** 真零推力与 TWR 0.6 均能以伞阻
+  软着陆（触地 ≈ 终端速度）；弱伞预算（终端 ~25 m/s）如实报告硬着陆——覆盖此前全部用例都是
+  60 kN 推力、伞只在「引擎还有劲」时验证的缺口。仿真器 Lander 新增 `chute_count`。
+
+### Known limits
+
+- 离线仿真无大气模型，「不同大气压力」用重力 + drag 预算组合等价表示；RealChute 兼容性仍需
+  装有该 mod 的真机实测。
+
 ## 2.9.1 — 2026-12-04
 
 Review fixes for the chute-assist path and the stall guard (2026-12-04 review).

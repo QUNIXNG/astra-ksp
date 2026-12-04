@@ -355,21 +355,42 @@ class DescentGuidance:
         # assist attempt or a staging action): deploy() on them raises, but they still count
         told = self._deploy_chutes(ctx)
         if told <= 0 and open_before <= 0:
+            # Distinguish "no chutes at all" from "chutes exist but none deployable": a mod that
+            # replaces the stock ModuleParachute (e.g. RealChute) may not appear in kRPC's
+            # parachutes list at all, so an empty list is not proof the craft carries none.
+            try:
+                n = len(ctx.vessel.parts.parachutes)
+            except Exception:  # noqa: BLE001 - list unreadable: report the generic case
+                n = -1
+            if n == 0:
+                self.chute_note = ("the engines cannot make this landing ({}) but kRPC reports no "
+                                   "parachutes at all — if the craft uses a chute mod (e.g. RealChute) "
+                                   "they are invisible to kRPC and cannot be deployed remotely".format(why))
             return False
         # Confirm the canopies actually opened before claiming assistance: poll past the ~1 s
-        # semi-deployment, and never wait past the remaining impact budget.
+        # semi-deployment. The wait must fit inside the remaining impact budget: when the fall is
+        # already shorter than the 0.5 s poll floor there is no time to confirm anything — skip the
+        # wait and go straight to the failure path (review 2026-12).
         h = self.height(m)
         vs = m.get("vertical_speed") or 0.0
-        budget = min(3.0, max(0.5, 0.3 * (h / max(1.0, -vs)))) if vs < 0 and h else 3.0
-        deadline = time.monotonic() + budget
+        t_impact = (h / -vs) if (vs < 0 and h > 0) else None
         open_n = max(open_before, self._chutes_open(ctx))
-        while open_n == 0 and time.monotonic() < deadline:
-            time.sleep(0.2)
-            open_n = self._chutes_open(ctx)
-        if open_n <= 0:
-            self.chute_note = (f"the engines cannot make this landing ({why}); {told} parachute(s) accepted "
-                               "the deploy command but none opened in time — do not count on them")
-            return False
+        if t_impact is not None and t_impact <= 0.5:
+            if open_n <= 0:
+                self.chute_note = (f"the engines cannot make this landing ({why}); {told} parachute(s) "
+                                   "accepted the deploy command but the ground is <0.5 s away — no time "
+                                   "to confirm a canopy; do not count on them")
+                return False
+        else:
+            budget = min(3.0, max(0.5, 0.3 * t_impact)) if t_impact is not None else 3.0
+            deadline = time.monotonic() + budget
+            while open_n == 0 and time.monotonic() < deadline:
+                time.sleep(0.2)
+                open_n = self._chutes_open(ctx)
+            if open_n <= 0:
+                self.chute_note = (f"the engines cannot make this landing ({why}); {told} parachute(s) accepted "
+                                   "the deploy command but none opened in time — do not count on them")
+                return False
         self.chute_assisted = True
         self.chute_note = (f"the engines cannot make this landing ({why}); {open_n} parachute(s) deployed — "
                            "drag brakes, the engines only cushion the terminal phase")
@@ -746,8 +767,11 @@ class DescentThrottle(ThrottleLaw):
             # include earlier convergence, so judge *recent* progress instead: no improvement for
             # 75% of the remaining fall means the vessel is genuinely stuck — abort while there
             # is still fall left, instead of pretending a 20 s wait fits.
-            h = m.get("surface_altitude")
-            t_impact = (h / max(1.0, -vs)) if (vs is not None and vs < 0 and h is not None) else None
+            # Impact time measured to the vessel's lowest point (g.height(), not the CoM
+            # surface_altitude): a tall lander can have its bottom nearly down while the CoM is
+            # still high, and waiting on the CoM would delay the abort past the real impact.
+            h = self.g.height(m)
+            t_impact = (h / max(1.0, -vs)) if (vs is not None and vs < 0 and h > 0) else None
             if t_impact is not None and t_impact < 2 * STALL_MIN_S:
                 if self._stall_s >= 0.75 * t_impact:
                     raise AstraError(
@@ -763,7 +787,7 @@ class DescentThrottle(ThrottleLaw):
                 head = (f"descent aborted: the attitude controller is not turning the vessel toward "
                         f"the braking direction (error stuck at ~{err:.0f} deg for "
                         f"{self._stall_total_s:.0f} s, abort budget {deadline:.0f} s")
-                if vs is not None and h is not None:
+                if vs is not None and h > 0:
                     head += f", ~{t_impact:.0f} s to impact"
                 if not self._sas_tried:
                     why = "the abort fired before the SAS fallback window elapsed"

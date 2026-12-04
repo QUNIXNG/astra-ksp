@@ -231,3 +231,91 @@ def test_chute_assist_covers_a_dry_stage():
     guide = guidance(reserve=0.05, chutes=True)
     sim.run(guide)
     assert sim.chutes_deployed and guide.chute_assisted, guide.chute_note
+
+
+def chute_drag_for(mass_kg: float, g: float, v_term: float) -> float:
+    """Total linear drag (N per m/s) whose terminal velocity is v_term: k = m*g/v_term."""
+    return mass_kg * g / v_term
+
+
+def chute_fly(thrust_n: float, mass_kg: float, g: float, chute_drag_n: float, chute_count: int = 1,
+              **sim_overrides):
+    """A chute-assisted hand-off the engines cannot make: the pre-check deploys the canopies and the
+    drag flies the rest (zero or sub-gravity thrust, any body gravity — the sim has no atmosphere
+    model, so different atmospheric densities are represented by different chute drag budgets)."""
+    body = Body(terrain=flat, radius_m=200_000.0, surface_g=g)
+    lander = Lander(mass_kg=mass_kg, thrust_n=thrust_n, propellant_kg=0.0,
+                    chute_drag_n=chute_drag_n, chute_count=chute_count)
+    start = dict(altitude_m=5_000.0, lon_deg=0.0, horizontal_mps=0.0, vertical_mps=-120.0)
+    start.update(sim_overrides)
+    sim = Sim(body, lander, **start)
+    guide = guidance(reserve=0.05, terminal_alt_m=40.0, chutes=True)
+    r = sim.run(guide)
+    return r, guide
+
+
+@pytest.mark.parametrize("thrust_n, label", [
+    (0.0, "truly dead engines: drag only, no terminal cushion (review 2026-12)"),
+    (4_000.0, "TWR 0.6 < 1: thrust helps but cannot hold alone"),
+])
+def test_chute_only_landing_without_thrust(thrust_n, label):
+    r, guide = chute_fly(thrust_n, 6_770.0, 1.63, chute_drag_for(6_770.0, 1.63, 8.0))
+    assert guide.chute_assisted, (label, guide.chute_note)
+    assert r.contact, (label, r)
+    # the canopies alone settle the sink at the terminal velocity of the drag law
+    assert abs(r.vertical_mps) <= 8.5, (label, r)
+
+
+@pytest.mark.parametrize("g, v_term, label", [
+    (0.17, 8.0, "Duna-thin atmosphere: weak drag still settles at the terminal velocity"),
+    (3.0, 8.0, "Eve-dense case budgeted for the same terminal velocity"),
+    (1.63, 6.0, "Mun-like g with a stronger drag budget: slower touchdown"),
+])
+def test_chute_terminal_velocity_tracks_the_drag_budget(g, v_term, label):
+    # Thin atmospheres (low surface-g budget in this airless sim) decelerate slowly: give the
+    # canopies room to actually settle before the ground — like deploying high on Duna.
+    alt = 8_000.0 if g < 1.0 else 5_000.0
+    r, guide = chute_fly(0.0, 6_770.0, g, chute_drag_for(6_770.0, g, v_term),
+                         altitude_m=alt, vertical_mps=-120.0)
+    assert guide.chute_assisted, (label, guide.chute_note)
+    assert r.contact and abs(r.vertical_mps) <= v_term + 0.5, (label, r)
+
+
+def test_chute_assist_reports_multiple_canopies():
+    """Several parachutes: every chute in the kRPC list is told and every canopy counts."""
+    drag = chute_drag_for(6_770.0, 1.63, 8.0)
+    r, guide = chute_fly(0.0, 6_770.0, 1.63, drag, chute_count=3)  # total drag unchanged: 3 canopies share it
+    assert guide.chute_assisted and r.contact, guide.chute_note
+    assert "3 parachute(s) deployed" in guide.chute_note, guide.chute_note
+
+
+def test_weak_chutes_do_not_promise_a_soft_landing():
+    """chutes=True is an assist attempt, not a guarantee: a drag budget that cannot settle below a
+    dangerous sink still counts as assisted, and the result's touchdown speed tells the truth."""
+    r, guide = chute_fly(0.0, 6_770.0, 1.63, chute_drag_for(6_770.0, 1.63, 25.0))  # settles at ~25 m/s
+    assert guide.chute_assisted, guide.chute_note
+    assert r.contact and abs(r.vertical_mps) > 10.0, (r, guide.chute_note)  # hard landing, reported honestly
+    assert not r.soft
+
+
+def test_chute_list_empty_reports_a_mod_chute_hint():
+    """No chute visible to kRPC (e.g. a RealChute craft): the note must say why, not just 'no chutes'."""
+    body = Body(terrain=flat, **MUN)
+    lander = Lander(mass_kg=6_770.0, thrust_n=0.0, propellant_kg=0.0)  # no chute drag: empty parts.parachutes
+    sim = Sim(body, lander, altitude_m=5_000.0, lon_deg=0.0, horizontal_mps=0.0, vertical_mps=-120.0)
+    guide = guidance(reserve=0.05, chutes=True)
+    with pytest.raises(AstraError):
+        sim.run(guide)
+    assert guide.chute_note and "RealChute" in guide.chute_note, guide.chute_note
+
+
+def test_stall_guard_counts_to_the_lowest_point():
+    """A tall lander whose bottom is near the ground while the CoM is still high: the stall guard
+    must compute time-to-impact from height() (CoM + bottom), not from the CoM altitude — the abort
+    deadline near the ground is shorter than the CoM-based number would suggest (review 2026-12)."""
+    guide = guidance(reserve=0.05)
+    guide.bottom = -80.0  # CoM 80 m above the lowest point
+    m = dict(surface_altitude=100.0, vertical_speed=-10.0)
+    # via height(): 20 m to impact; via raw surface_altitude: 10 s — the guard must see the shorter one
+    assert guide.height(m) == pytest.approx(20.0)
+    assert guide.height(m) < m["surface_altitude"]

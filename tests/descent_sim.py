@@ -50,7 +50,8 @@ class Lander:
     bottom_m: float = -3.0  # lowest point below the centre of mass when upright
     propellant_kg: float = 4000.0
     slew_dps: float | None = None  # attitude turn rate limit (deg/s); None: the pointing follows the autopilot
-    chute_drag_n: float = 0.0  # drag per m/s of speed once the chutes are deployed (N per m/s)
+    chute_drag_n: float = 0.0  # total drag per m/s of speed once the chutes are deployed (N per m/s)
+    chute_count: int = 1  # parachutes exposed via parts.parachutes; chute_drag_n is the combined drag
 
 
 @dataclass
@@ -124,7 +125,8 @@ class _Vessel:
                     sim.chutes_deployed = True
 
         # chutes live on parts.parachutes, like kRPC exposes them (vessel.parts.parachutes)
-        _Parts.parachutes = [_Chute()] if sim is not None and sim.lander.chute_drag_n else []
+        _Parts.parachutes = ([_Chute() for _ in range(max(1, sim.lander.chute_count))]
+                             if sim is not None and sim.lander.chute_drag_n else [])
         self.parts = _Parts()
 
 

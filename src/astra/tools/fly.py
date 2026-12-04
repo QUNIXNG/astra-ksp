@@ -230,8 +230,9 @@ def fly_descent(
         "thrust below surface gravity, sink beyond braking capability, or the current stage's Δv short of the "
         "brake), deploy every parachute instead of refusing, and fly the descent law anyway — drag brakes, the "
         "engines only cushion the terminal phase. Without this the refusal raises as before. The result gains "
-        "chute_assisted/chute_note when a deployment happened. Verify the craft actually carries parachutes "
-        "before relying on this."))] = False,
+        "chute_assisted/chute_note when a deployment happened. This is an assist attempt, not a guarantee: "
+        "with zero thrust there is no terminal engine cushion (drag only), and if no canopy is confirmed the "
+        "refusal still raises. Verify the craft actually carries parachutes before relying on this."))] = False,
 ) -> dict:
     """Fly a powered landing from a descending trajectory to touchdown.
 
