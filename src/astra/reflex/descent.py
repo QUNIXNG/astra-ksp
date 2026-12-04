@@ -239,6 +239,9 @@ class DescentGuidance:
         self.v_term = self.v_term_max
         self._terr: tuple[float, float] | None = None  # (terrain height below, game time)
         self.terr_rate = 0.0  # rate the ground below rises under the lander, m/s
+        self._fuel_watch_at = float("-inf")  # last game time the fuel watch ran (rate-limited)
+        self.watch_n = 0  # diagnostic: how many times the watch evaluated
+        self.watch_dbg: dict | None = None  # diagnostic: last watch evaluation snapshot
 
     @staticmethod
     def _now(m: dict) -> float:
@@ -466,6 +469,60 @@ class DescentGuidance:
         elif not self.chute_assisted:
             self.stage_dv_note = None
 
+    def _watch_fuel(self, ctx, m: dict, speed: float, vs: float, g: float, a_max: float, now: float) -> None:
+        """Fuel watch (#1, 2026-12-04, mission 20261204-153046): the hand-off pre-check runs once and
+        is skipped when the vessel is still climbing or the stage Δv is unknown (a far-point hand-off
+        with vs >= 0), so chutes=True could never fire there — flight #1 burned the brake dry at
+        2.9 km and hit at 180 m/s. Re-checked every few game seconds while the descent runs: when the
+        current stage's remaining Δv can no longer cover the braking Δv, or the guidance already fell
+        back to the height-first brake, deploy the chutes as drag and keep flying. Deployment is
+        accepted even in near vacuum (the canopies semi-deploy once the air thickens), so no immediate
+        canopy confirmation is demanded and the refusal never raises mid-descent."""
+        if not self.chutes or self.chute_assisted or now - self._fuel_watch_at < 5.0:
+            self.watch_dbg = {"n": self.watch_n, "skipped": True, "vs": vs, "speed": speed,
+                              "stage_dv": m.get("stage_dv"), "prop": m.get("stage_propellant"),
+                              "a_max": a_max, "now": now, "chutes": self.chutes,
+                              "assisted": self.chute_assisted, "at": self._fuel_watch_at}
+            return
+        self.watch_n += 1
+        self._fuel_watch_at = now
+        why: str | None = None
+        if vs < 0 and speed > 0:
+            stage_dv = m.get("stage_dv")
+            if stage_dv is None or stage_dv != stage_dv:  # None/NaN: no fuel information
+                if a_max <= 0.0:
+                    # kRPC reports NaN stage Δv once the engines flame out, and with a_max=0 the
+                    # guidance never sets height_first (mission 20261205-014236-2), so the dry
+                    # engines must be caught here: chutes=True is an explicit order, deploy.
+                    why = "the engines are out and the stage Δv is unknown — no thrust left to brake with"
+            elif stage_dv <= 0.0:
+                why = "the current stage has no Δv left (the engines are dry)"
+            else:
+                a_net = max((1.0 - self.reserve) * a_max - g, 1e-6)
+                needed = speed + g * speed / a_net
+                if stage_dv < needed:
+                    why = (f"the current stage's remaining Δv ({stage_dv:.0f} m/s) cannot cover the "
+                           f"braking Δv (~{needed:.0f} m/s)")
+        elif self.height_first:
+            why = "even full retrograde thrust cannot hold the stop (braking height-first)"
+        if why is None:
+            self.watch_dbg = {"n": self.watch_n, "why": None, "vs": vs, "speed": speed,
+                              "stage_dv": m.get("stage_dv"), "prop": m.get("stage_propellant"),
+                              "a_max": a_max, "now": now, "height_first": self.height_first}
+            return
+        told = self._deploy_chutes(ctx)
+        self.watch_dbg = {"n": self.watch_n, "why": why, "told": told, "open": self._chutes_open(ctx),
+                          "vs": vs, "speed": speed, "stage_dv": m.get("stage_dv"),
+                          "prop": m.get("stage_propellant"), "a_max": a_max, "now": now}
+        if told <= 0 and self._chutes_open(ctx) <= 0:
+            self.stage_dv_note = (f"{why}; chutes=True was set but no parachute accepted the deploy — "
+                                  "the descent continues on engines only and may run dry")
+            return  # keep flying: a mid-descent refusal would cut the throttle in the air
+        self.chute_assisted = True
+        self.chute_note = (f"{why}; parachute(s) deployed as drag brakes — the canopies semi-deploy once "
+                           "the air thickens, the engines only cushion the terminal phase")
+        self.stage_dv_note = self.chute_note
+
     def height(self, m: dict) -> float:
         """Height of the vessel's lowest point above the ground directly below."""
         return m["surface_altitude"] + self.bottom
@@ -558,9 +615,11 @@ class DescentGuidance:
             self.phase = "down"
             return 0.0, None
         if a_max <= 0:
+            self._watch_fuel(ctx, m, speed, vs, g, a_max, now)  # engines dry: drag is all that is left
             return 0.0, None
         gate = self.gate_height(m)
         radius = self.radius_m + m["altitude"] if _f(m.get("altitude")) else self.radius_m
+        self._watch_fuel(ctx, m, speed, vs, g, a_max, now)  # fuel watch above the terminal gate (chutes)
         if self.phase == "terminal" and gate > 2.0 * self.h_term:
             self.phase = "coast"  # the ground fell away (or a far peak was forgotten): brake again from here
         if self.phase != "terminal":

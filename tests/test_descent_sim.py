@@ -212,6 +212,58 @@ def test_chute_assist_turns_a_hopeless_sink_into_a_landing():
     assert r.soft, r
 
 
+def test_watch_deploys_chutes_when_the_engines_are_out_and_the_stage_dv_is_nan():
+    """Unit-level: kRPC reports NaN stage Δv once the engines flame out (real flight
+    20261205-014236-2, not the sim's 0.0), and with a_max=0 the guidance never latches height_first,
+    so the watch's dry-engine branch must catch NaN + no thrust and deploy on its own."""
+    guide = guidance(reserve=0.05, chutes=True)
+    guide._deploy_chutes = lambda ctx: 1
+    guide._chutes_open = lambda ctx: 0
+    m = {"vertical_speed": -180.0, "horizontal_speed": 5.0, "surface_speed": 180.1,
+         "stage_dv": float("nan"), "stage_propellant": 0.0}
+    guide._watch_fuel(ctx=None, m=m, speed=180.1, vs=-180.0, g=1.63, a_max=0.0, now=100.0)
+    assert guide.chute_assisted, guide.chute_note
+    assert "engines are out" in guide.chute_note, guide.chute_note
+
+
+def test_fuel_watch_deploys_chutes_when_the_handoff_skipped_the_precheck():
+    """#1 (2026-12-04, mission 20261204-153046 flight #1): handed over still climbing (vs >= 0, a
+    far-point deorbit hand-off), the stage-Δv pre-check was skipped entirely and chutes=True never
+    fired — the brake burned dry at 2.9 km and the lander hit at 180 m/s. The fuel watch now re-checks
+    while the descent runs and deploys the chutes as drag on its own."""
+    body = Body(terrain=flat, **MUN)
+    # ~60 m/s of stage Δv against ~700 m/s of braking Δv: clearly short, but the pre-check
+    # (which would refuse or assist at hand-off) is skipped because the vessel still climbs
+    lander = Lander(mass_kg=6_770.0, thrust_n=60_000.0, propellant_kg=120.0, isp_s=345.0,
+                    chute_drag_n=6_770.0 * 1.63 / 4.0)  # chute alone settles at ~4 m/s
+    sim = Sim(body, lander, altitude_m=2_000.0, lon_deg=0.0, horizontal_mps=480.0, vertical_mps=5.0)
+    guide = guidance(reserve=0.05, terminal_alt_m=40.0, chutes=True)
+    r = sim.run(guide)
+    assert sim.chutes_deployed, "the fuel watch must deploy the chutes the pre-check could not judge"
+    assert guide.chute_assisted and "parachute(s) deployed" in guide.chute_note, guide.chute_note
+    assert r.contact and abs(r.vertical_mps) <= 6.5, r  # drag carried the landing the engines could not
+
+
+def test_fuel_watch_deploys_chutes_when_the_stage_dv_is_unknown_and_height_first():
+    """No readable stage Δv (hidden from the metrics, like older kRPC payloads): the watch falls back
+    to the height-first signal — once full retrograde cannot hold the stop, the chutes deploy instead
+    of the lander falling height-first with no fuel plan."""
+    body = Body(terrain=flat, **MUN)
+    # weak engines: full retrograde cannot hold the stop from a ~730 m/s hand-off (height-first),
+    # but the kinematic floor at hand-off passes (the sink itself is shallow)
+    lander = Lander(mass_kg=6_770.0, thrust_n=30_000.0, propellant_kg=3_700.0,
+                    chute_drag_n=6_770.0 * 1.63 / 2.0)
+    sim = Sim(body, lander, altitude_m=14_000.0, lon_deg=0.0, horizontal_mps=700.0, vertical_mps=-200.0)
+    # the sim always fills stage_dv; hide it to reproduce the older/unknown payload the pre-check skips
+    orig_metrics = sim.metrics
+    sim.metrics = lambda: {k: v for k, v in orig_metrics().items() if k != "stage_dv"}
+    guide = guidance(reserve=0.05, terminal_alt_m=40.0, chutes=True)
+    r = sim.run(guide)
+    assert sim.chutes_deployed and guide.chute_assisted, guide.chute_note
+    assert "height-first" in guide.chute_note, guide.chute_note
+    assert r.contact, r
+
+
 def test_chute_assist_requires_the_craft_to_carry_chutes():
     """chutes=True on a craft without parachutes: the refusal must still fire, not pretend."""
     body = Body(terrain=flat, **MUN)

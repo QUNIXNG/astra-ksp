@@ -4,6 +4,27 @@ Newest first. Each release groups its entries under **Added**, **Breaking change
 **Fixed and improved** — scan the second one before upgrading, since it lists what an existing
 setup or a written prompt would have to change.
 
+## 2.10.1 — 2026-12-05
+
+Real-flight fixes for the 2.10.0 background-fly acceptance missions. Python-only release — the
+bridge keeps 2.3.0, nothing to rebuild.
+
+### Fixed and improved
+
+- **fly_descent 尊重调用方传入的 max_real_s。** 2.10.0 起后台飞行有墙钟上限，但 fly_descent 内部
+  把它硬编码为 max(600, 1.5×max_game_s) 并静默覆盖调用方传值（真机实测传 580 实跑 948 s）；现在
+  传入值优先生效，报告新增 max_real_s_applied 字段回显实际上限。
+- **fuel watch 补上「引擎全干且级 Δv 未知」的伞兜底分支。** kRPC 引擎烧干后 stage_dv 是 NaN
+  （离线仿真里是 0.0），且 a_max=0 时制导永不进入 height-first 刹车——chutes=true 的兜底在真机
+  上一发都没有触发，飞船以 188 m/s 拍海（任务 20261205-014236-2）。现在 watch 遇 stage_dv 未知
+  + 引擎全干 + 还在下落时直接部署伞，不再依赖 height-first 信号；真机验证（20261205-015742-3）
+  以 -12 m/s 拍水、39 部件全船完整。下降报告新增 fuel_watch 诊断快照，便于事后判读 watch 为何
+  触发/未触发。
+
+### Known limits
+
+- RealChute 部署规则的兼容性仍未真机实测。
+
 ## 2.10.0 — 2026-12-04
 
 Background flight jobs plus a realistic offline descent simulation. Python-only release — the

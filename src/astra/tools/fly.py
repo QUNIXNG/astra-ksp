@@ -257,6 +257,11 @@ def fly_descent(
         "Game-time safety bound for the whole descent, including the coast, hover and the settle after "
         "contact. On timeout the throttle is cut in the air: size it from compute_descent with margin."),
         gt=0)] = 900.0,
+    max_real_s: Annotated[float | None, Field(description=(
+        "Real-time (wall-clock) safety bound for the whole descent in seconds: the reflex stops even "
+        "if the game-time bound has not run out (meaningful under physics warp or a slow host). Null "
+        "keeps the internal default max(600, 1.5 x max_game_s). The value actually applied is returned "
+        "as max_real_s_applied in the report."))] = None,
     debug: Annotated[bool, Field(description=(
         "Record the per-tick attitude/throttle debug log (t, phase, pointing error, gate, throttle) in the "
         "result's debug field — up to 600 rows for diagnosing a landing that went wrong. Off by default: "
@@ -304,13 +309,16 @@ def fly_descent(
                             chutes=chutes)
     tlaw = DescentThrottle(guide, debug=debug)
 
+    real_cap = max_real_s if max_real_s is not None else max(600.0, max_game_s * 1.5)
+
     def flight() -> dict:
         report = fly(throttle_law=tlaw, attitude_law=DescentAttitude(tlaw), exit_throttle="cut",
                      interlocks={"impact": None, "soi_change": False, "loss_of_control": None,
                                  # chute mode expects dry engines (drag brakes): a flameout must not abort it
                                  "flameout": not chutes},
-                     max_game_s=max_game_s, max_real_s=max(600.0, max_game_s * 1.5), label="fly_descent",
+                     max_game_s=max_game_s, max_real_s=real_cap, label="fly_descent",
                      trace_points=20)
+        report["max_real_s_applied"] = real_cap
         return _collect_descent_report(report, guide)
 
     if background:
@@ -323,6 +331,8 @@ def _collect_descent_report(report: dict, guide: DescentGuidance) -> dict:
     report["touchdown"] = guide.touchdown
     if guide.stage_dv_note:
         report["stage_dv_warning"] = guide.stage_dv_note
+    if guide.watch_dbg:
+        report["fuel_watch"] = guide.watch_dbg
     if guide.chute_assisted:
         report["chute_assisted"] = True
         report["chute_note"] = guide.chute_note

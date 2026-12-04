@@ -90,6 +90,33 @@ def test_fly_descent_background_carries_the_enriched_report(clean_jobs):
     assert "chute_assisted" not in done["report"]  # no assist happened in this dry run
 
 
+def test_fly_descent_max_real_s_is_respected_and_reported(clean_jobs):
+    """#2 (2026-12-04, mission 20261204-153046): fly_descent silently overrode the caller's
+    max_real_s with max(600, 1.5 x max_game_s) (passed 580, ran 948 s), while fly_until honoured it.
+    The parameter is now respected, and the report carries the value actually applied."""
+    seen = {}
+
+    def fake_fly(**kwargs):
+        seen.update(kwargs)
+        return {"stopped_by": {"kind": "law"}}
+
+    orig_fly = fly_tools.fly
+    fly_tools.fly = fake_fly
+    try:
+        report = fly_tools.fly_descent(touchdown_mps=8.0, throttle_reserve=0.05, touchdown_drift_mps=3.0,
+                                       terminal_alt_m=150.0, max_real_s=580.0)
+        assert seen["max_real_s"] == 580.0  # blocking mode: the caller's value reaches the reflex
+        assert report["max_real_s_applied"] == 580.0
+        seen.clear()
+        job = fly_tools.fly_descent(touchdown_mps=8.0, throttle_reserve=0.05, touchdown_drift_mps=3.0,
+                                    terminal_alt_m=150.0, background=True)
+    finally:
+        fly_tools.fly = orig_fly
+    assert seen["max_real_s"] == max(600.0, 900.0 * 1.5)  # null keeps the internal default
+    done = _wait_done(job)
+    assert done["report"]["max_real_s_applied"] == max(600.0, 900.0 * 1.5)
+
+
 def test_fly_poll_unknown_job_raises_astra_error():
     from astra.errors import AstraError
 
