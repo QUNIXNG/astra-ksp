@@ -4,6 +4,21 @@ Newest first. Each release groups its entries under **Added**, **Breaking change
 **Fixed and improved** — scan the second one before upgrading, since it lists what an existing
 setup or a written prompt would have to change.
 
+## 2.10.0 — 2026-12-04
+
+Background flight jobs plus a realistic offline descent simulation. Python-only release — the
+bridge keeps 2.3.0, nothing to rebuild.
+
+### Added
+
+- **fly_until / fly_burn / fly_descent 支持 `background=true`，新工具 `fly_poll` 轮询取结果。**
+  长程飞行不再需要一次 RPC 等到落地：带 `background=true` 时立即返回 job_id 并开始飞行，之后用
+  `fly_poll` 取完整报告（含中途状态）。同一时间只允许一个飞行 job，未取走结果的 job 会被下次
+  启动拒绝——这是刻意设计，防止两艘船的 reflex 同时跑。MCP 客户端 60 s 超时不再截断长飞行。
+- **离线仿真补齐 Kerbin 指数大气与分级伞阻力。** descent_sim 的 Lander 新增大气密度与伞阻力
+  模型，伞降闭环用例改在真实大气下验证，2.9.1/2.9.2 的 Known limits「无大气模型」不再成立；
+  RealChute 部署规则的兼容性仍以真机实测为准。
+
 ## 2.9.2 — 2026-12-04
 
 Review fixes for the descent stall guard and the chute-assist edge cases (2026-12-05 review).
