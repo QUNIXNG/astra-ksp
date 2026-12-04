@@ -10,7 +10,7 @@ import math
 import pytest
 
 from astra.errors import AstraError
-from tests.descent_sim import Body, Lander, Sim, guidance
+from tests.descent_sim import Atmosphere, Body, Lander, Sim, guidance
 
 
 def rising(lon: float) -> float:
@@ -307,6 +307,70 @@ def test_chute_list_empty_reports_a_mod_chute_hint():
     with pytest.raises(AstraError):
         sim.run(guide)
     assert guide.chute_note and "RealChute" in guide.chute_note, guide.chute_note
+
+
+KERBIN_AIR = Atmosphere()  # sea level 1.225 kg/m3, 5 600 m scale height
+CHUTE_SEMI_CD_A = 20.0  # combined Cd*A of the semi-deployed canopies: ~30 m/s terminal at sea level
+CHUTE_FULL_CD_A = 200.0  # ...fully deployed: ~9.5 m/s terminal, so the staging decides the landing
+
+
+def chute_drop(semi_cd_a: float, full_cd_a: float, *, full_deploy_s: float = 1.0):
+    """Free fall from 5 km with no engine in a Kerbin-like atmosphere, chutes deployed at once."""
+    body = Body(terrain=flat, radius_m=200_000.0, surface_g=1.63, atmosphere=KERBIN_AIR)
+    lander = Lander(mass_kg=6_770.0, thrust_n=0.0, propellant_kg=0.0, chute_semi_cd_a_m2=semi_cd_a,
+                    chute_full_cd_a_m2=full_cd_a, chute_full_deploy_s=full_deploy_s)
+    sim = Sim(body, lander, altitude_m=5_000.0, lon_deg=0.0, horizontal_mps=0.0, vertical_mps=-120.0)
+    for chute in sim.chutes:
+        chute.deploy()
+    return sim.freefall(), sim
+
+
+def test_semi_deployed_chute_cannot_brake_but_the_full_canopy_can():
+    """2.9.0 Known limits: the sim braked parachutes with one linear k*v budget. The canopies now
+    stage like real ones — a tiny semi-deployed area, the full area only after the deployment delay —
+    and brake quadratically on dynamic pressure (½ρv²·Cd·A), so the fall speed depends on which
+    stage is out: semi-deployed still arrives as a crash, fully deployed as a survivable sink."""
+    semi, _ = chute_drop(CHUTE_SEMI_CD_A, CHUTE_FULL_CD_A, full_deploy_s=math.inf)  # never finishes deploying
+    full, _ = chute_drop(CHUTE_SEMI_CD_A, CHUTE_FULL_CD_A, full_deploy_s=0.0)
+    assert semi.contact and full.contact, (semi, full)
+    assert abs(semi.vertical_mps) > 25.0, semi  # semi-deployed: hardly brakes, a crash
+    assert abs(full.vertical_mps) < 11.0, full  # fully deployed: a survivable sink
+    assert abs(semi.vertical_mps) > 3.0 * abs(full.vertical_mps), (semi, full)
+
+
+def test_chutes_stage_from_semi_to_full_deployment():
+    """deploy() puts a canopy into the airflow at once (semi-deployed, small area) and the full area
+    follows after the stock ~1 s semi-deployment; the sim's drag area has to follow that staging."""
+    body = Body(terrain=flat, radius_m=200_000.0, surface_g=1.63, atmosphere=KERBIN_AIR)
+    lander = Lander(mass_kg=6_770.0, thrust_n=0.0, propellant_kg=0.0, chute_semi_cd_a_m2=CHUTE_SEMI_CD_A,
+                    chute_full_cd_a_m2=CHUTE_FULL_CD_A)
+    sim = Sim(body, lander, altitude_m=5_000.0, lon_deg=0.0, horizontal_mps=0.0, vertical_mps=-120.0)
+    assert sim.chutes[0].state.name == "STOWED"
+    assert sim._chute_cd_area() == 0.0  # stowed: no area in the airflow at all
+    sim.chutes[0].deploy()
+    assert sim.chutes[0].state.name == "SEMI_DEPLOYED"
+    assert sim._chute_cd_area() == pytest.approx(CHUTE_SEMI_CD_A)
+    sim.t = 0.5
+    assert sim.chutes[0].state.name == "SEMI_DEPLOYED"
+    sim.t = 1.0
+    assert sim.chutes[0].state.name == "DEPLOYED"
+    assert sim._chute_cd_area() == pytest.approx(CHUTE_FULL_CD_A)
+
+
+def test_chute_assist_lands_soft_in_an_atmosphere():
+    """The Mun showcase chute assist, flown in a Kerbin-like exponential atmosphere: no linear drag
+    budget standing in for air — the canopies brake on dynamic pressure and the descent law cushions
+    the terminal phase to a soft landing (2.9.0 Known limits)."""
+    body = Body(terrain=flat, **MUN, atmosphere=KERBIN_AIR)
+    lander = Lander(mass_kg=6_770.0, thrust_n=60_000.0, propellant_kg=3_700.0,
+                    chute_semi_cd_a_m2=CHUTE_SEMI_CD_A, chute_full_cd_a_m2=CHUTE_FULL_CD_A)
+    sim = Sim(body, lander, altitude_m=1_200.0, lon_deg=0.0, horizontal_mps=0.0, vertical_mps=-250.0)
+    guide = guidance(reserve=0.05, terminal_alt_m=40.0, chutes=True)
+    r = sim.run(guide)
+    assert sim.chutes_deployed, "the hopeless sink must deploy the chutes"
+    assert guide.chute_assisted and guide.chute_note, guide.chute_note
+    assert r.contact and abs(r.vertical_mps) <= 6.5, r  # the engines still cushion the touchdown
+    assert r.soft, r
 
 
 def test_stall_guard_counts_to_the_lowest_point():

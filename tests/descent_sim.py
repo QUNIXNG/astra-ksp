@@ -1,7 +1,7 @@
 """Closed-loop landing simulator for the descent reflex (offline; no game).
 
-A point-mass lander in the equatorial plane of a spherical, airless, non-rotating body with terrain
-given as a function of longitude, flying the real DescentThrottle and DescentAttitude laws (and the
+A point-mass lander in the equatorial plane of a spherical, non-rotating body with terrain given as
+a function of longitude, flying the real DescentThrottle and DescentAttitude laws (and the
 DescentGuidance they share) at the reflex engine's ~20 Hz and in the engine's order: the laws read
 the same metrics the telemetry probe provides, the attitude law steers a stub autopilot, and the
 thrust acts along the vessel's actual pointing. By default the pointing follows the autopilot target
@@ -10,6 +10,12 @@ away from surface retrograde. Mass drops with propellant flow. At ground contact
 the vessel reaches the terrain) the contact speeds are recorded, the lander is clamped to the ground
 with the situation 'landed', and the laws keep running until the throttle law finishes (the
 post-contact settle) or the time limit.
+
+Bodies are airless by default (the Mun showcase). Giving `Body.atmosphere` an `Atmosphere` puts an
+exponential air column on the body, and the parachutes then brake on dynamic pressure
+(`F = ½ρv²·Cd·A`) with the real deployment staging: a small semi-deployed canopy area at once, the
+full area after `Lander.chute_full_deploy_s`. Airless bodies keep the old linear `chute_drag_n`
+budget — there is no air to make dynamic pressure with.
 """
 
 from __future__ import annotations
@@ -25,10 +31,22 @@ G0 = 9.80665
 
 
 @dataclass
+class Atmosphere:
+    """Exponential atmosphere, Kerbin-like by default: rho = rho0 * exp(-altitude / scale_height)."""
+
+    sea_level_density_kg_m3: float = 1.225
+    scale_height_m: float = 5_600.0
+
+    def density(self, altitude_m: float) -> float:
+        return self.sea_level_density_kg_m3 * math.exp(-max(0.0, altitude_m) / self.scale_height_m)
+
+
+@dataclass
 class Body:
     radius_m: float = 200_000.0
     surface_g: float = 1.63
     terrain: Callable[[float], float] = lambda lon_deg: 0.0  # m above the datum at a longitude
+    atmosphere: Atmosphere | None = None  # None: airless (no dynamic pressure, chutes use chute_drag_n)
 
     @property
     def mu(self) -> float:
@@ -41,6 +59,9 @@ class Body:
     def surface_height(self, lat: float, lon: float) -> float:
         return self.terrain(lon)
 
+    def density(self, altitude_m: float) -> float:
+        return self.atmosphere.density(altitude_m) if self.atmosphere is not None else 0.0
+
 
 @dataclass
 class Lander:
@@ -50,8 +71,15 @@ class Lander:
     bottom_m: float = -3.0  # lowest point below the centre of mass when upright
     propellant_kg: float = 4000.0
     slew_dps: float | None = None  # attitude turn rate limit (deg/s); None: the pointing follows the autopilot
-    chute_drag_n: float = 0.0  # total drag per m/s of speed once the chutes are deployed (N per m/s)
-    chute_count: int = 1  # parachutes exposed via parts.parachutes; chute_drag_n is the combined drag
+    chute_drag_n: float = 0.0  # airless bodies: combined drag per m/s of speed once the chutes are out (N per m/s)
+    chute_semi_cd_a_m2: float = 0.0  # atmospheres: combined Cd*A of the canopies while semi-deployed (small)
+    chute_full_cd_a_m2: float = 0.0  # ...and once fully deployed (large)
+    chute_full_deploy_s: float = 1.0  # semi -> full deployment delay (the stock chute's ~1 s)
+    chute_count: int = 1  # parachutes exposed via parts.parachutes; the drag budgets are combined
+
+    @property
+    def has_chutes(self) -> bool:
+        return self.chute_drag_n > 0.0 or self.chute_semi_cd_a_m2 > 0.0 or self.chute_full_cd_a_m2 > 0.0
 
 
 @dataclass
@@ -94,6 +122,36 @@ class _Control:
         self.throttle = 0.0
 
 
+class _ChuteState:
+    """Enum-like stub matching kRPC's named enums (state, safe_state)."""
+
+    def __init__(self, name):
+        self.name = name
+
+
+class _Chute:
+    """Parachute stub: a safe, stowed chute accepts deploy() and is soon in the airflow, like the
+    real kRPC Parachute reports it. Deployment is staged — SEMI_DEPLOYED at once, DEPLOYED after
+    Lander.chute_full_deploy_s — and the state follows sim.t, so the drag area grows on schedule."""
+
+    def __init__(self, sim: "Sim"):
+        self.sim = sim
+        self.deployed_at: float | None = None
+        self.safe_state = _ChuteState("SAFE")
+
+    @property
+    def state(self) -> _ChuteState:
+        if self.deployed_at is None:
+            return _ChuteState("STOWED")
+        if self.sim.t - self.deployed_at >= self.sim.lander.chute_full_deploy_s:
+            return _ChuteState("DEPLOYED")
+        return _ChuteState("SEMI_DEPLOYED")
+
+    def deploy(self) -> None:
+        self.deployed_at = self.sim.t
+        self.sim.chutes_deployed = True
+
+
 class _Vessel:
     def __init__(self, sim: "Sim" | None = None):
         self.control = _Control()
@@ -103,30 +161,8 @@ class _Vessel:
         class _Parts:
             all: list = []
 
-        class _ChuteState:
-            """Enum-like stub matching kRPC's named enums (state, safe_state)."""
-
-            def __init__(self, name):
-                self.name = name
-
-        class _Chute:
-            """Parachute stub: a safe, stowed chute accepts deploy() and reports semi_deployed,
-            like the real kRPC Parachute does; the sim's drag then brakes the lander."""
-
-            def __init__(self):
-                self.deployed = False
-                self.safe_state = _ChuteState("SAFE")
-                self.state = _ChuteState("STOWED")
-
-            def deploy(self):
-                self.deployed = True
-                self.state = _ChuteState("SEMI_DEPLOYED")
-                if sim is not None:
-                    sim.chutes_deployed = True
-
         # chutes live on parts.parachutes, like kRPC exposes them (vessel.parts.parachutes)
-        _Parts.parachutes = ([_Chute() for _ in range(max(1, sim.lander.chute_count))]
-                             if sim is not None and sim.lander.chute_drag_n else [])
+        _Parts.parachutes = list(sim.chutes) if sim is not None else []
         self.parts = _Parts()
 
 
@@ -160,6 +196,7 @@ class Sim:
                  pointing_off_deg: float = 0.0):
         self.body, self.lander = body, lander
         self.chutes_deployed = False  # flipped by the parachute stub when the guidance deploys
+        self.chutes = ([_Chute(self) for _ in range(max(1, lander.chute_count))] if lander.has_chutes else [])
         r = body.radius_m + altitude_m
         a = math.radians(lon_deg)
         up = (math.cos(a), math.sin(a))
@@ -210,16 +247,37 @@ class Sim:
         step = math.radians(self.lander.slew_dps) * dt
         self.pointing += max(-step, min(step, _wrap(want - self.pointing)))
 
+    def _chute_cd_area(self) -> float:
+        """Combined Cd*A of the canopies in the airflow: a small area while semi-deployed, the full
+        area once deployed, so 'semi-deployed cannot brake, fully deployed can' falls out of the
+        deployment staging instead of a single linear budget."""
+        if not self.chutes:
+            return 0.0
+        total = 0.0
+        for chute in self.chutes:
+            state = chute.state.name
+            if state == "DEPLOYED":
+                total += self.lander.chute_full_cd_a_m2
+            elif state == "SEMI_DEPLOYED":
+                total += self.lander.chute_semi_cd_a_m2
+        return total / len(self.chutes)
+
+    def _drag(self, speed: float, altitude_m: float) -> float:
+        """Drag force magnitude, opposing the velocity: quadratic dynamic pressure on the canopy area
+        in an atmosphere (F = ½ρv²·Cd·A), the old linear chute_drag_n budget on an airless body (no
+        air to make dynamic pressure with)."""
+        if self.body.atmosphere is not None:
+            area = self._chute_cd_area()
+            return 0.5 * self.body.density(altitude_m) * speed * speed * area if area > 0.0 else 0.0
+        return self.lander.chute_drag_n * speed if self.chutes_deployed else 0.0
+
     def _advance(self, thr: float, dt: float) -> None:
         thrust = max(0.0, min(1.0, thr)) * (self.lander.thrust_n if self.propellant > 0 else 0.0)
         r = math.hypot(*self.pos)
         speed = math.hypot(*self.vel)
-        if speed > 0.01 and self.chutes_deployed:  # drag opposes the velocity, like a chute does
-            drag = self.lander.chute_drag_n * speed
-            drag_ax = -drag * self.vel[0] / speed / self.mass
-            drag_az = -drag * self.vel[1] / speed / self.mass
-        else:
-            drag_ax = drag_az = 0.0
+        drag = self._drag(speed, r - self.body.radius_m) if speed > 0.01 else 0.0
+        drag_ax = -drag * self.vel[0] / speed / self.mass if drag else 0.0
+        drag_az = -drag * self.vel[1] / speed / self.mass if drag else 0.0
         ax = -self.body.mu * self.pos[0] / r ** 3 + thrust / self.mass * math.cos(self.pointing) + drag_ax
         az = -self.body.mu * self.pos[1] / r ** 3 + thrust / self.mass * math.sin(self.pointing) + drag_az
         self.vel = (self.vel[0] + ax * dt, self.vel[1] + az * dt)
@@ -235,6 +293,23 @@ class Sim:
         self.vel = (0.0, 0.0)
 
     # -- run -----------------------------------------------------------------------------------
+    def freefall(self, *, dt: float = 0.02, t_max: float = 900.0) -> Result:
+        """Drop the lander ballistically under gravity and chute drag only (no engine, no guidance),
+        so the drag law can be measured apart from the control laws. The caller deploys the chutes
+        first; contact ends the run and the result carries the arrival speeds."""
+        prop0 = self.propellant
+        while self.t < t_max:
+            self._advance(0.0, dt)
+            self.t += dt
+            m = self.metrics()
+            clearance = m["surface_altitude"] + self.lander.bottom_m
+            if clearance <= 0.0:
+                return Result(True, m["vertical_speed"], m["horizontal_speed"], self.t,
+                              prop0 - self.propellant, clearance)
+        m = self.metrics()
+        return Result(False, m["vertical_speed"], m["horizontal_speed"], self.t,
+                      prop0 - self.propellant, math.inf)
+
     def run(self, guide: DescentGuidance, *, dt: float = 0.05, t_max: float = 900.0) -> Result:
         """Fly the descent laws the way engine.fly does: start both laws and set the first throttle
         before the game runs; then every tick read the metrics, update attitude, then throttle, and
