@@ -4,18 +4,22 @@ Troubleshooting notes for running ASTRA against this machine's KSP setup. Every 
 confirmed against a live game, not assumed — the source missions are linked. When a new
 quirk survives a retry, add it here instead of leaving it in a mission retro.
 
-## kRPC reports `vertical_speed` as 0
+## `vessel.flight()` with no argument reports zero speed
 
-On this install kRPC's `vessel.flight().vertical_speed` stays 0.0 in every situation (confirmed
-across several flights, kRPC 0.8.0). Anything that keys off it — descent laws, stall guards — reads
-a false "not moving" and will misbehave silently.
+This is not a bug — it is the kRPC contract. A bare `vessel.flight()` defaults to the vessel's
+surface reference frame (origin at the centre of mass, moving with the craft), so the craft's
+speed relative to itself is zero by definition: `speed`, `vertical_speed`, `horizontal_speed`
+and `velocity` all come back exactly (0, 0, 0) in every situation. Verified by probe
+(`orbit.radius` differencing matches `flight(body.non_rotating_reference_frame).vertical_speed`
+to 0.003%) and by the upstream report krpc#444 (closed, works-as-intended).
 
-Workarounds, in the order the codebase uses them:
+Always pass a frame:
 
-- read vertical speed from the bridge's `/state` telemetry (it derives the value from velocity);
-- or compute it yourself: `flight(vertical_speed = -velocity · up)` from the `body.reference_frame`
-  or the orbital velocity — `flight(orbital_reference_frame).speed` is also 0 on this install, so
-  do not use that shortcut.
+- `vessel.flight(body.reference_frame)` — ground-relative vertical/horizontal speed;
+- `vessel.flight(body.non_rotating_reference_frame)` — orbital speed, identical to `orbit.speed`.
+
+Never rely on the bridge's `/state` for this either: it does not expose a `vertical_speed` field
+at all.
 
 Related: `activate_next_stage()` called while the game is paused makes the kRPC client process exit
 silently (no exception, no output). Unpause first.
