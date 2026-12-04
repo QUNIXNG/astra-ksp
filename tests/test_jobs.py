@@ -62,6 +62,41 @@ def test_second_start_is_refused_while_one_is_flying():
         time.sleep(0.02)
 
 
+def test_done_job_does_not_block_the_next_start():
+    """A finished flight leaves the slot free even before fly_poll fetches its report."""
+    first = jobs.start("fly_first", lambda: {"ok": True})
+    for _ in range(100):
+        if jobs.poll(first["job_id"])["state"] == "done":
+            break
+        time.sleep(0.02)
+    assert jobs.running_job_id() is None
+    # not polled yet, but the single-flight guard only looks at the running slot
+    second = jobs.start("fly_second", lambda: {"ok": True})
+    assert second["state"] == "running" and second["job_id"] != first["job_id"]
+    for _ in range(100):
+        if jobs.poll(second["job_id"])["state"] == "done":
+            break
+        time.sleep(0.02)
+
+
+def test_next_start_clears_finished_jobs():
+    """Stale reports from past flights are dropped on the next start, so the table stays small."""
+    first = jobs.start("fly_first", lambda: {"n": 1})
+    for _ in range(100):
+        if jobs.poll(first["job_id"])["state"] == "done":
+            break
+        time.sleep(0.02)
+    jobs.poll(first["job_id"])  # report was fetched but not cleaned up by poll
+    assert first["job_id"] in jobs._JOBS  # still there before the next flight
+    second = jobs.start("fly_second", lambda: {"n": 2})
+    assert first["job_id"] not in jobs._JOBS  # the new start dropped the stale report
+    assert list(jobs._JOBS.keys()) == [second["job_id"]]
+    for _ in range(100):
+        if jobs.poll(second["job_id"])["state"] == "done":
+            break
+        time.sleep(0.02)
+
+
 def test_unknown_job_is_a_keyerror():
     with pytest.raises(KeyError):
         jobs.poll("no-such-job")

@@ -5,8 +5,8 @@ minutes. Tools that fly therefore accept ``background=True``: they start the fli
 daemon thread, register it here, and return a job id at once. ``fly_poll`` then reports
 progress and hands over the report when the flight lands. One flight at a time: the bridge
 and the reflex are not safe to run concurrently, so a second start is refused while one is
-running. Jobs keep their report until the next start or until polled after completion once
-polled — enough for the caller to fetch it, small enough not to grow unbounded.
+running. Jobs keep their report until the next start — fetch it via fly_poll in time; the job table
+never grows past one finished report plus the current flight.
 """
 
 from __future__ import annotations
@@ -25,10 +25,13 @@ def start(label: str, fn: Callable[[], Any]) -> dict[str, Any]:
     """Run fn() in a daemon thread under a fresh job id. Refuses when a flight is running."""
     global _CURRENT
     with _LOCK:
+        global _CURRENT
         if _CURRENT is not None:
             raise RuntimeError(
                 f"a flight job is already running ({_JOBS[_CURRENT]['label']}, job {_CURRENT}); "
                 "poll it with fly_poll before starting another")
+        # one flight at a time and one report per flight: drop stale reports from past flights
+        _JOBS.clear()
         job_id = uuid.uuid4().hex[:12]
         _JOBS[job_id] = {"id": job_id, "label": label, "state": "running",
                          "started": time.monotonic(), "ended": None, "report": None}
