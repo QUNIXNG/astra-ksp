@@ -32,16 +32,18 @@ done manually in the game UI. Plan missions as if each flight has ~4 free revert
 - killing the serve process leaves the game paused — POST `/pause` afterwards to unpause, or the
   next tool call hangs on a frozen sim.
 
-## MechJeb2 dev builds and the node attitude loop
+## The node attitude "stall" was aerodynamic, not MechJeb
 
-`mj_execute_node` on a MechJeb2 dev build (2.16.0.0-2160, re-checked on -2174) converges the
-attitude error only to ~25–30° and stalls there with a visible oscillation; the 1° ignition gate is
-never satisfied and LEAD never enters BURN. The same vessel, node and control vector driven by the
-kRPC autopilot converges 20° → 11° in ~15 s and holds. Data: `.scratch/diff_test.log` of mission
-20261201-231124 (A/B phases, throttle 0, same burn vector).
+First report (issue MuMech/MechJeb2#2843) claimed `mj_execute_node` stalls at ~25–30°. A vacuum
+retest on the same vessel (103 km Kerbin orbit, **q = 0 Pa**, 500 m/s prograde node, throttle 0)
+edisproved it: the node executor converged 33.5° → 0.07° in 5.6 s (peak 12.8°/s) and satisfied the
+1° ignition gate. The original atmospheric test was turning at a steady 1.2–1.6°/s — misread as a
+stall after cutting the sample at 45 s. Retraction posted as comment 7402796096; data:
+`.scratch/diff_test_vac.log` (script `diff_test_vac.py`), atmospheric run in `.scratch/diff_test.log`.
 
-Until this is fixed upstream, drive nodes with the kRPC autopilot, not `mj_execute_node`. The
-bridge's node executor itself is fine — the stall is inside MechJeb's attitude loop.
+`mj_execute_node` works; slow attitude convergence in atmosphere is the vessel/environment limit
+below, not a controller defect. Lesson: before blaming a controller, sample until convergence or
+clear divergence, and re-run the comparison in vacuum where aero torque cannot mask torque limits.
 
 ## High-speed aerodynamics defeat reaction wheels
 
