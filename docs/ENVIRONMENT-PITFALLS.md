@@ -57,3 +57,18 @@ parachutes re-orient the craft by themselves.
 Nine vessels were lost across the 2026-12-03 return campaign. Two of the losses were pure
 diagnostic experiments that a second kRPC client probe would have avoided: when a failure repeats,
 stop flying and instrument first.
+
+## An interlock abort pauses the game, freezing kRPC autopilot readings
+
+When `fly_until` / `fly_descent` stop on an interlock (flameout, impact,
+part_lost) the bridge pauses the game to preserve the scene — with
+`pauseMenuOpen: false`, so `/state` looks normal except `paused: true`. While
+paused the kRPC autopilot advances zero physics frames: `ap.error` stays frozen
+at whatever it was, which reads exactly like the "engaged but not turning" bug.
+A 2026-12-04 probe run (second kRPC client, 1 Hz, `probe_ap.log`) showed err
+frozen at 101° for 30 s of game-pause, then converging 101° → 24° in 18 s once
+time resumed — the controller was healthy all along. Before diagnosing an
+"unresponsive" autopilot, check `/state` → `paused`; the residual true stall is
+the high-dynamic-pressure regime covered above. Probe pattern: run a second
+krpc.connect client logging `ap.engaged/ap.error/head-vs-retrograde` at 1 Hz
+while the mission runs, then align its timestamps against `/state` ut.
