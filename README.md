@@ -161,7 +161,7 @@ Python 客户端会自动读取；其他本机工具得自己发 `Authorization:
   ▼
 astra（Python）— 工具 · 约 20 Hz 反射引擎 · 物理计算 · craft 写入 · 日志 · 录像
   │ kRPC 0.8.0：遥测、控制、节点、时间扭曲
-  │ KspAutomationBridge 2.2.0：部件库、EVA、MechJeb、暂停、CAPCOM、录像
+  │ KspAutomationBridge 2.3.0：部件库、EVA、MechJeb、暂停、CAPCOM、录像
   ▼
 KSP 1.12.5 + MechJeb2 + ModuleManager + Harmony
 ```
@@ -208,7 +208,7 @@ KSP 1.12.5 + MechJeb2 + ModuleManager + Harmony
 ```
 
 这一条命令跑完两套离线测试（`tests/` 与 `csharp/KspAutomationBridge/Tests/`，后者用
-`BridgeTestHost.cs` 走真实 HTTP 驱动桥接契约），总共约 680 条，不需要启动游戏。
+`BridgeTestHost.cs` 走真实 HTTP 驱动桥接契约），总共约 760 条，不需要启动游戏。
 
 发版流程、打包与验收步骤见 [`docs/RELEASE_CHECKLIST.md`](docs/RELEASE_CHECKLIST.md)；
 安全边界见 [`docs/SECURITY.md`](docs/SECURITY.md)。

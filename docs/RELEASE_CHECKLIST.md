@@ -45,7 +45,7 @@ normalized, so a CRLF file on Windows is fine — but commit it, do not leave a 
 .venv/Scripts/python.exe -m ruff check .
 ```
 
-`pytest -q` runs both offline suites (`tests/` and `csharp/KspAutomationBridge/Tests/`) — about 690
+`pytest -q` runs both offline suites (`tests/` and `csharp/KspAutomationBridge/Tests/`) — about 760
 tests, no game needed. Anything skipped must be a documented skip (`pytest.skip` with a reason), not
 a collection error. Step 7 expects a *different* count from this one; the package ships fewer tests.
 
