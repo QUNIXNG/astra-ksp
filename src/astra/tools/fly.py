@@ -4,11 +4,13 @@ from typing import Annotated, Any, Literal
 
 from pydantic import Field
 
+from astra.errors import AstraError
 from astra.reflex import burn as _burn
 from astra.reflex import warp as _warp
 from astra.reflex.descent import DescentAttitude, DescentGuidance, DescentThrottle
 from astra.reflex.engine import fly
 from astra.registry import tool
+from astra import jobs
 
 _UNTIL = Field(description=(
     "Stop conditions (any-of). Each item is {\"metric\": <name>, \"op\": \">=\"|\"<=\"|\">\"|\"<\"|\"==\"|\"!=\", "
@@ -56,6 +58,32 @@ _INTERLOCKS = Field(description=(
     "\"min_q_pa\": 3000}, \"low_power\": 0.02, \"dry_debounce_s\": 0.4}. Set an entry to false/null to disable."))
 
 
+BACKGROUND = Field(description=(
+    "Start the flight as a background job and return {job_id, state} at once instead of blocking until it "
+    "ends. The MCP client cuts a tool call off at ~60 s, but a real flight runs for minutes: with this, "
+    "poll fly_poll(job_id) until state=done and the report field carries the same result the blocking "
+    "call would have returned. One flight at a time; a second background start is refused while one runs."))
+
+
+@tool("fly")
+def fly_poll(
+    job_id: Annotated[str, Field(description="The job_id returned by a background fly_* call.")],
+) -> dict:
+    """Poll a background flight job started by a fly_* tool with background=true.
+
+    While it flies, returns state=running and the elapsed wall-clock seconds — the game is live and the
+    reflex is in control, so do not start another flight or send control inputs; read-only tools
+    (telemetry, game_status, camera) are fine. When state=done the report field carries the full flight
+    report exactly as the blocking call would have returned it (the game is paused again). state=error
+    carries the failure message instead.
+    """
+    try:
+        return jobs.poll(job_id)
+    except KeyError:
+        raise AstraError(f"unknown job {job_id}: it never started on this server, or its process restarted "
+                         "(jobs do not survive a restart — re-run the flight segment)") from None
+
+
 @tool("fly")
 def fly_until(
     until: Annotated[list[dict[str, Any]], _UNTIL],
@@ -72,6 +100,7 @@ def fly_until(
                                         "number. The game is paused either way.")] = "keep",
     trace_points: Annotated[int, Field(description="How many evenly spaced trace samples to return.",
                                        ge=2, le=100)] = 16,
+    background: Annotated[bool, BACKGROUND] = False,
 ) -> dict:
     """Run the simulation under the throttle and attitude laws you command until a trigger fires.
 
@@ -86,10 +115,13 @@ def fly_until(
     metric diverged to infinity, moved away, stalled, or would need far more game time at the
     observed rate — treat that as re-plan advice, not a reason to extend the timeout.
     """
-    return fly(until=until, throttle=throttle, attitude=attitude, auto_stage=auto_stage,
-               interlocks=interlocks, max_game_s=max_game_s, max_real_s=max_real_s,
-               physics_warp=physics_warp, exit_throttle=exit_throttle, label="fly_until",
-               trace_points=trace_points)
+    kwargs = dict(until=until, throttle=throttle, attitude=attitude, auto_stage=auto_stage,
+                  interlocks=interlocks, max_game_s=max_game_s, max_real_s=max_real_s,
+                  physics_warp=physics_warp, exit_throttle=exit_throttle, label="fly_until",
+                  trace_points=trace_points)
+    if background:
+        return jobs.start("fly_until", lambda: fly(**kwargs))
+    return fly(**kwargs)
 
 
 @tool("fly")
@@ -125,6 +157,7 @@ def fly_burn(
     plan: Annotated[str | None, Field(description=(
         "Plan id returned by the compute_* tool that chose this burn. The node is compared against it at "
         "ignition; a node edited since planning refuses to burn instead of silently going somewhere else."))] = None,
+    background: Annotated[bool, BACKGROUND] = False,
 ) -> dict:
     """Execute a maneuver node: warp near it, align, burn with a feathered cutoff, and report.
 
@@ -139,11 +172,14 @@ def fly_burn(
     afterwards. Compute the node first (compute_maneuver / compute_node_search) and create it with
     node_create; check the predicted result with orbit_info before burning.
     """
-    return _burn.execute_node(node_index=node_index, max_throttle=max_throttle, lead_fraction=lead_fraction,
-                              align_deg=align_deg, max_late_s=max_late_s, align_margin_s=align_margin_s,
-                              feather_s=feather_s, min_throttle=min_throttle, tolerance_mps=tolerance_mps,
-                              trim_mps=trim_mps, auto_stage=auto_stage, stop_when=stop_when,
-                              remove_node=remove_node, max_axis_offset_deg=max_axis_offset_deg, plan=plan)
+    kwargs = dict(node_index=node_index, max_throttle=max_throttle, lead_fraction=lead_fraction,
+                  align_deg=align_deg, max_late_s=max_late_s, align_margin_s=align_margin_s,
+                  feather_s=feather_s, min_throttle=min_throttle, tolerance_mps=tolerance_mps,
+                  trim_mps=trim_mps, auto_stage=auto_stage, stop_when=stop_when,
+                  remove_node=remove_node, max_axis_offset_deg=max_axis_offset_deg, plan=plan)
+    if background:
+        return jobs.start("fly_burn", lambda: _burn.execute_node(**kwargs))
+    return _burn.execute_node(**kwargs)
 
 
 @tool("fly")
@@ -233,6 +269,7 @@ def fly_descent(
         "chute_assisted/chute_note when a deployment happened. This is an assist attempt, not a guarantee: "
         "with zero thrust there is no terminal engine cushion (drag only), and if no canopy is confirmed the "
         "refusal still raises. Verify the craft actually carries parachutes before relying on this."))] = False,
+    background: Annotated[bool, BACKGROUND] = False,
 ) -> dict:
     """Fly a powered landing from a descending trajectory to touchdown.
 
@@ -266,12 +303,22 @@ def fly_descent(
                             tilt_gain_deg_per_mps, sink_gain, legs_alt_m, drift_max_mps=touchdown_drift_mps,
                             chutes=chutes)
     tlaw = DescentThrottle(guide, debug=debug)
-    report = fly(throttle_law=tlaw, attitude_law=DescentAttitude(tlaw), exit_throttle="cut",
-                 interlocks={"impact": None, "soi_change": False, "loss_of_control": None,
-                             # chute mode expects dry engines (drag brakes): a flameout must not abort it
-                             "flameout": not chutes},
-                 max_game_s=max_game_s, max_real_s=max(600.0, max_game_s * 1.5), label="fly_descent",
-                 trace_points=20)
+
+    def flight() -> dict:
+        report = fly(throttle_law=tlaw, attitude_law=DescentAttitude(tlaw), exit_throttle="cut",
+                     interlocks={"impact": None, "soi_change": False, "loss_of_control": None,
+                                 # chute mode expects dry engines (drag brakes): a flameout must not abort it
+                                 "flameout": not chutes},
+                     max_game_s=max_game_s, max_real_s=max(600.0, max_game_s * 1.5), label="fly_descent",
+                     trace_points=20)
+        return _collect_descent_report(report, guide)
+
+    if background:
+        return jobs.start("fly_descent", flight)
+    return flight()
+
+
+def _collect_descent_report(report: dict, guide: DescentGuidance) -> dict:
     report["phase_at_end"] = guide.phase
     report["touchdown"] = guide.touchdown
     if guide.stage_dv_note:
