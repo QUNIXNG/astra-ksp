@@ -25,6 +25,8 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable
 
+from astra.errors import AstraError
+
 GROUPS: dict[str, str] = {
     "observe": "Instruments: telemetry, vessel structure, stages, bodies, targets, and a camera.",
     "compute": "Slide rule: orbital mechanics, rocket equation, transfer windows, free-form math.",
@@ -62,6 +64,13 @@ TOOLS: dict[str, ToolSpec] = {}
 
 # Serializes every tool that touches the game: one command at a time, like one pair of hands.
 GAME_LOCK = threading.RLock()
+
+# Groups that only read the game or only touch the journal: they stay usable while a background
+# flight is in control. Everything else can steer the same vessel, so it is refused (see flight_guard).
+FLIGHT_SAFE_GROUPS = frozenset({"observe", "compute", "journal"})
+# The two "fly" tools allowed through while flying: fly_poll is how the flight reports progress,
+# fly_abort is how it gets told to stop (it works without a game connection).
+FLIGHT_SAFE_TOOLS = frozenset({"fly_poll", "fly_abort"})
 
 # Observers of every invocation: fn(name, args, ok, result_or_error, seconds). Used by the flight recorder.
 _HOOKS: list[Callable[[str, dict, bool, Any, float], None]] = []
@@ -150,11 +159,31 @@ def render_text(result: Any) -> str:
 # Invocation
 
 
+def flight_guard(spec: ToolSpec) -> None:
+    """Refuse tools that would fight a background flight for the controls.
+
+    A background flight runs in its own thread and does not hold ``GAME_LOCK``, so the lock cannot
+    keep a stray command off the vessel it is flying. While a job runs, only read-only groups and
+    ``fly_poll`` are let through; the job frees the controls when it ends or dies.
+    """
+    from astra import jobs  # local: jobs is a leaf module and must not import the registry
+
+    job = jobs.running_job()
+    if job is None or spec.group in FLIGHT_SAFE_GROUPS or spec.name in FLIGHT_SAFE_TOOLS:
+        return
+    raise AstraError(
+        f"a background flight is in control ({job['label']}, job {job['id']}), so {spec.name} would "
+        f"fight the reflex for the same vessel",
+        f"poll it with fly_poll('{job['id']}') until state=done, then send commands; read-only tools "
+        "(telemetry, game_status, camera, journal, compute) keep working while it flies")
+
+
 def call(name: str, args: dict[str, Any]) -> Any:
     """Run a tool by name with already-validated keyword arguments. Raises on failure."""
     spec = TOOLS.get(name)
     if spec is None:
         raise KeyError(f"no tool named {name!r}")
+    flight_guard(spec)
     for hook in _START_HOOKS:
         try:
             hook(name, args)

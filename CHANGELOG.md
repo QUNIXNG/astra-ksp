@@ -4,6 +4,21 @@ Newest first. Each release groups its entries under **Added**, **Breaking change
 **Fixed and improved** — scan the second one before upgrading, since it lists what an existing
 setup or a written prompt would have to change.
 
+## Unreleased
+
+### Fixed and improved
+
+- **后台飞行期间控制权互斥。** 后台飞行在自己的线程里跑，不持 `GAME_LOCK`，锁本身挡不住外部命令
+  跟 reflex 抢同一条船。现在 job 运行期间注册表只放行只读工具（observe / compute / journal）和
+  `fly_poll`，油门、姿态、分级、节点、场景切换、存档、MechJeb 一律拒绝并说明正在飞哪个 job，
+  被拒的调用根本不会到达游戏。job 结束或异常退出（含 `SystemExit`）都会释放控制权。
+- **新增 `fly_abort`，飞行中也能叫停。** 之前飞行期间所有控制命令都被拦，却没有「停下来」的通道，出事
+  只能关游戏。`fly_abort()`（可带 `job_id`，默认当前那一个）写反射层的停止文件，reflex 在下一个 tick
+  收尾、按 `exit_throttle` 处理油门并暂停游戏，job 以 `stopped_by.kind="cancel"` 结束，报告照旧可取。
+  停止文件由后台包装器在起飞前与结束后各清一次，残留不会误停下一飞。
+- **`fly_descent` 目标超距的报错给出可达横移距离。** 超出 `max_divert_m` 时不再只说「太远」，而是
+  按同一个 Δv 模型算出「本阶段大约还能横移 X m」；Δv 不可读或连减速都不够时给对应的提示。
+
 ## 2.11.0 — 2026-12-06
 
 Two things borrowed from the guidance work in other kRPC projects: a landing target for `fly_descent`
@@ -62,8 +77,9 @@ bridge keeps 2.3.0, nothing to rebuild.
 
 - **fly_until / fly_burn / fly_descent 支持 `background=true`，新工具 `fly_poll` 轮询取结果。**
   长程飞行不再需要一次 RPC 等到落地：带 `background=true` 时立即返回 job_id 并开始飞行，之后用
-  `fly_poll` 取完整报告（含中途状态）。同一时间只允许一个飞行 job，未取走结果的 job 会被下次
-  启动拒绝——这是刻意设计，防止两艘船的 reflex 同时跑。MCP 客户端 60 s 超时不再截断长飞行。
+  `fly_poll` 取完整报告（含中途状态）。同一时间只允许一个飞行 job：新启动会清掉上一次已结束但
+  未取走的报告，而飞行中的 job 会拒绝新启动——这是刻意设计，防止两艘船的 reflex 同时跑。
+  MCP 客户端 60 s 超时不再截断长飞行。飞行期间的外部控制命令现由注册表拦下。
 - **离线仿真补齐 Kerbin 指数大气与分级伞阻力。** descent_sim 的 Lander 新增大气密度与伞阻力
   模型，伞降闭环用例改在真实大气下验证，2.9.1/2.9.2 的 Known limits「无大气模型」不再成立；
   RealChute 部署规则的兼容性仍以真机实测为准。

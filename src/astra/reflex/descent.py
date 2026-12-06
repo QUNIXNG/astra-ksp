@@ -385,11 +385,11 @@ class DescentGuidance:
         stage's Δv must plausibly cover the brake plus the divert (accelerate half the way, decelerate
         the other half, and pay gravity while doing it)."""
         dist = self._target_distance(m)
+        a_net = (1.0 - self.reserve) * a_max - g_s
         if dist > self.max_divert:
             raise AstraError(
                 f"the target is {dist:.0f} m away, beyond max_divert_m ({self.max_divert:.0f} m)",
-                "pick a closer target, or raise max_divert_m if the stage can genuinely divert that far")
-        a_net = (1.0 - self.reserve) * a_max - g_s
+                self._divert_hint(m, a_net, g_s))
         if a_net <= 0.1 or m["vertical_speed"] >= 0:
             return
         T_div = 2.0 * math.sqrt(dist / a_net)  # accelerate half the way, decelerate the other half
@@ -405,6 +405,27 @@ class DescentGuidance:
             if not self._can_assist_with_chutes(ctx, why, m):
                 raise AstraError(why, "deorbit closer to the target, stage to a fuller tank, or use "
                                       "fly_descent with chutes=True")
+
+    def _divert_hint(self, m: dict, a_net: float, g_s: float) -> str:
+        """The hint for an out-of-range target, with how far this stage can actually divert.
+
+        Same model as the Δv check below: accelerate half the way, decelerate the other half, pay gravity
+        throughout — √d = Δv·√a_net / (2(a_net + g)), so the reach is Δv²·a_net / (4(a_net + g)²). When the
+        stage's Δv is unreadable the hint stays generic rather than guessing.
+        """
+        base = ("pick a closer target, or raise max_divert_m if the stage can genuinely divert that far")
+        stage_dv = m.get("stage_dv")
+        speed = math.hypot(m["vertical_speed"], m.get("horizontal_speed") or 0.0)
+        if not (_f(stage_dv) and stage_dv > 0) or a_net <= 0.1 or m["vertical_speed"] >= 0:
+            return base
+        brake = speed + g_s * speed / a_net  # stopping the current descent comes before steering
+        left = stage_dv - brake
+        if left <= 0.0:
+            return (f"this stage cannot even stop its {speed:.0f} m/s descent (~{brake:.0f} m/s needed of "
+                    f"{stage_dv:.0f} m/s); deorbit slower or stage to a fuller tank before aiming at a point")
+        reach = left * left * a_net / (4.0 * (a_net + g_s) ** 2)
+        return (f"this stage can divert about {reach:.0f} m (~{left:.0f} m/s left after the brake); pick a "
+                "target within that, or raise max_divert_m only if the Δv is really there")
 
     @staticmethod
     def _now(m: dict) -> float:

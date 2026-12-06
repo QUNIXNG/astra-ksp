@@ -1,11 +1,25 @@
 # -*- coding: utf-8 -*-
-"""Background flight jobs: start/poll lifecycle, single-flight guard, error carrying."""
+"""Background flight jobs: start/poll lifecycle, single-flight guard, error carrying, and the
+control handover that keeps a running flight's vessel to itself."""
+import inspect
 import threading
 import time
 
 import pytest
 
-from astra import jobs
+from astra import jobs, registry
+from astra.errors import AstraError
+
+
+def _fake_tool(monkeypatch, name: str, group: str, calls: list) -> None:
+    """Register a throwaway tool so a call can be traced without a game or a real kRPC vessel."""
+    def fn(**kwargs):
+        calls.append(name)
+        return {"ok": name}
+
+    monkeypatch.setitem(registry.TOOLS, name, registry.ToolSpec(
+        name=name, group=group, fn=fn, summary=name, needs_game=False,
+        signature=inspect.signature(fn)))
 
 
 def test_start_returns_at_once_and_poll_delivers_the_report():
@@ -100,3 +114,71 @@ def test_next_start_clears_finished_jobs():
 def test_unknown_job_is_a_keyerror():
     with pytest.raises(KeyError):
         jobs.poll("no-such-job")
+
+
+# ---------------------------------------------------------------------------------------------
+# Control handover: while a job flies, it owns the vessel
+
+
+def test_a_control_tool_is_refused_while_a_flight_is_flying(monkeypatch):
+    calls: list[str] = []
+    _fake_tool(monkeypatch, "fake_throttle", "control", calls)
+    gate = threading.Event()
+    started = jobs.start("fly_long", lambda: gate.wait(5.0) or {"ok": True})
+    try:
+        with pytest.raises(AstraError) as err:
+            registry.call("fake_throttle", {})
+        message = str(err.value)
+        assert started["job_id"] in message and "fly_long" in message
+        assert "fly_poll" in message  # the hint says how to check on it
+        assert calls == []  # the command never reached the game
+    finally:
+        gate.set()
+
+
+def test_read_only_tools_and_fly_poll_go_through_while_flying(monkeypatch):
+    read, poll = [], []
+    _fake_tool(monkeypatch, "fake_telemetry", "observe", read)
+    _fake_tool(monkeypatch, "fly_poll", "fly", poll)
+    _fake_tool(monkeypatch, "fly_abort", "fly", poll)  # the abort is how a flight gets told to stop
+    gate = threading.Event()
+    jobs.start("fly_long", lambda: gate.wait(5.0) or {"ok": True})
+    try:
+        assert registry.call("fake_telemetry", {}) == {"ok": "fake_telemetry"}
+        assert registry.call("fly_poll", {}) == {"ok": "fly_poll"}
+        assert registry.call("fly_abort", {}) == {"ok": "fly_abort"}
+    finally:
+        gate.set()
+    assert read == ["fake_telemetry"] and poll == ["fly_poll", "fly_abort"]
+
+
+def test_control_resumes_after_the_flight_lands(monkeypatch):
+    calls: list[str] = []
+    _fake_tool(monkeypatch, "fake_throttle", "control", calls)
+    gate = threading.Event()
+    jobs.start("fly_short", lambda: gate.wait(5.0) or {"ok": True})
+    with pytest.raises(AstraError):
+        registry.call("fake_throttle", {})
+    gate.set()
+    for _ in range(200):
+        if jobs.running_job_id() is None:
+            break
+        time.sleep(0.01)
+    assert jobs.running_job_id() is None
+    assert registry.call("fake_throttle", {}) == {"ok": "fake_throttle"}
+    assert calls == ["fake_throttle"]
+
+
+def test_a_job_that_dies_hard_still_releases_the_controls():
+    """A flight thread killed by BaseException (SystemExit, say) must not wedge the slot forever."""
+    def boom():
+        raise SystemExit("the interpreter is going away")
+
+    started = jobs.start("fly_dying", boom)
+    for _ in range(200):
+        if jobs.poll(started["job_id"])["state"] != "running":
+            break
+        time.sleep(0.01)
+    report = jobs.poll(started["job_id"])
+    assert report["state"] == "error" and "SystemExit" in report["report"]["error"]
+    assert jobs.running_job_id() is None

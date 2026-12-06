@@ -231,6 +231,40 @@ def test_a_target_the_stage_cannot_reach_is_refused_before_flying():
         g.start(_StubCtx(), m)
 
 
+def test_a_target_beyond_max_divert_says_how_far_the_stage_can_actually_divert():
+    """The refusal carries a reachable distance, so the caller picks a target that works instead of
+    guessing a smaller max_divert_m. Same scene as above: 3 000 m/s of Δv does reach the point, so the
+    hint's number is larger than the rejected distance — the setting, not the Δv, is what refused it."""
+    g = guidance(target=(0.0, 0.0), max_divert_m=1_000.0)
+    m = {"available_thrust": 60_000.0, "mass": 6_770.0, "local_g": 1.63, "vertical_speed": -69.0,
+         "situation": "flying", "periapsis_altitude": -1.0, "surface_altitude": 14_000.0,
+         "horizontal_speed": 565.0, "stage_dv": 3_000.0, "altitude": 14_000.0,
+         "latitude": 0.0, "longitude": -28.0, "min_thrust": 0.0, "ut": 0.0}
+    with pytest.raises(AstraError) as err:
+        g.start(_StubCtx(), m)
+    hint = str(err.value)
+    assert "can divert about" in hint and "after the brake" in hint
+    reach = float(hint.split("can divert about ")[1].split(" m")[0])
+    # the same model the Δv check uses: √d = Δv_left·√a_net / (2(a_net + g)), with g at the surface
+    g_s = g._surface_g(m)
+    a_net = (1.0 - g.reserve) * 60_000.0 / 6_770.0 - g_s
+    speed = math.hypot(69.0, 565.0)
+    left = 3_000.0 - (speed + g_s * speed / a_net)
+    assert reach == pytest.approx(left * left * a_net / (4.0 * (a_net + g_s) ** 2), rel=0.01)
+    assert reach > 1_000.0  # beyond the setting, so raising max_divert_m is the honest advice
+
+
+def test_a_stage_that_cannot_even_stop_its_descent_says_so():
+    g = guidance(target=(0.0, 0.0), max_divert_m=1_000.0)
+    m = {"available_thrust": 60_000.0, "mass": 6_770.0, "local_g": 1.63, "vertical_speed": -69.0,
+         "situation": "flying", "periapsis_altitude": -1.0, "surface_altitude": 14_000.0,
+         "horizontal_speed": 565.0, "stage_dv": 400.0, "altitude": 14_000.0,
+         "latitude": 0.0, "longitude": -28.0, "min_thrust": 0.0, "ut": 0.0}
+    with pytest.raises(AstraError) as err:
+        g.start(_StubCtx(), m)
+    assert "cannot even stop its" in str(err.value)
+
+
 def test_a_target_beyond_the_stage_dv_is_refused():
     g = guidance(target=(0.0, -28.0), max_divert_m=500_000.0)
     m = {"available_thrust": 60_000.0, "mass": 6_770.0, "local_g": 1.63, "vertical_speed": -69.0,

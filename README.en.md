@@ -6,7 +6,7 @@ English | [简体中文](README.md)
 
 ### Give an AI a running game of Kerbal Space Program, and it flies the mission itself.
 
-78 MCP tools, one loop: observe → compute → decide → act → verify. The game pauses while the AI thinks.
+79 MCP tools, one loop: observe → compute → decide → act → verify. The game pauses while the AI thinks.
 
 [![KSP1](https://img.shields.io/badge/Kerbal%20Space%20Program-1.12.5-blue)](https://www.kerbalspaceprogram.com/)
 [![Python 3.11+](https://img.shields.io/badge/Python-3.11%2B-3776AB?logo=python&logoColor=white)](https://www.python.org/)
@@ -19,7 +19,7 @@ English | [简体中文](README.md)
 
 </div>
 
-ASTRA turns KSP 1 into 78 MCP tools: instruments, calculators, direct controls and short control
+ASTRA turns KSP 1 into 79 MCP tools: instruments, calculators, direct controls and short control
 reflexes. The AI uses them as astronaut and mission control — it reads the live part catalog,
 designs a rocket, launches it, plans and executes the transfer, lands, sends a kerbal out to plant
 a flag, and flies home.
@@ -168,7 +168,7 @@ which numbers to enter.
 
 ```text
 Model (MCP client)
-  │  MCP · 78 tools · pause on every tool return
+  │  MCP · 79 tools · pause on every tool return
   ▼
 astra (Python) — tools · reflex engine (~20 Hz) · physics · craft writer · journal · recorder
   │ kRPC 0.8.0: telemetry, control, nodes, warp

@@ -4,6 +4,7 @@ from typing import Annotated, Any, Literal
 
 from pydantic import Field
 
+from astra.config import CONFIG
 from astra.errors import AstraError
 from astra.reflex import burn as _burn
 from astra.reflex import warp as _warp
@@ -65,6 +66,31 @@ BACKGROUND = Field(description=(
     "call would have returned. One flight at a time; a second background start is refused while one runs."))
 
 
+def _clear_stop_marker() -> None:
+    """Remove a stop file left behind by an earlier abort (a stale one stops a flight at its first tick)."""
+    try:
+        CONFIG.stop_file.unlink(missing_ok=True)
+    except OSError:
+        pass
+
+
+def _abortable(flight):
+    """Wrap a background flight so the shared stop file is out of the way on both ends.
+
+    fly_abort reaches a flight that is already running by creating that file (engine.fly polls it every
+    tick), so a file left by an earlier abort must not stop this flight, and this flight's own marker
+    must not stop the next one. Only background flights get this wrapper: a blocking call owns the
+    vessel for its whole duration, so there is no abort to serve and no marker of its own to clear.
+    """
+    def run():
+        _clear_stop_marker()
+        try:
+            return flight()
+        finally:
+            _clear_stop_marker()
+    return run
+
+
 @tool("fly")
 def fly_poll(
     job_id: Annotated[str, Field(description="The job_id returned by a background fly_* call.")],
@@ -72,8 +98,9 @@ def fly_poll(
     """Poll a background flight job started by a fly_* tool with background=true.
 
     While it flies, returns state=running and the elapsed wall-clock seconds — the game is live and the
-    reflex is in control, so do not start another flight or send control inputs; read-only tools
-    (telemetry, game_status, camera) are fine. When state=done the report field carries the full flight
+    reflex is in control, so the registry refuses every control tool until the flight ends: only read-only
+    tools (telemetry, game_status, camera, journal) and this poll are accepted, and a second flight start
+    is refused too. When state=done the report field carries the full flight
     report exactly as the blocking call would have returned it (the game is paused again). state=error
     carries the failure message instead.
     """
@@ -82,6 +109,42 @@ def fly_poll(
     except KeyError:
         raise AstraError(f"unknown job {job_id}: it never started on this server, or its process restarted "
                          "(jobs do not survive a restart — re-run the flight segment)") from None
+
+
+@tool("fly")
+def fly_abort(job_id: str = "") -> dict:
+    """Stop a running background flight at its next tick; the game pauses and the report is kept.
+
+    Use it when a flight is doing something you no longer want (wrong target, drifting off course, a
+    vessel you would rather not commit) instead of waiting out its own triggers. It marks the job and
+    returns at once; the reflex notices on its next tick, ends the flight the way its exit_throttle
+    says, pauses the game, and the job finishes in state=done with stopped_by.kind="cancel". Read the
+    report with fly_poll before deciding the next step — the abort does not throw the flight's data away.
+    Only flights the reflex loop is running can be interrupted, which is every background fly_* job; a
+    blocking call cannot be aborted from another tool.
+    """
+    target = job_id or ((jobs.running_job() or {}).get("id") or "")
+    if not target:
+        raise AstraError("no background flight is running, so there is nothing to abort",
+                         "check fly_poll for the job you started: a finished job keeps its report, and a "
+                         "blocking fly_* call cannot be aborted from another tool")
+    try:
+        state = jobs.poll(target)["state"]
+    except KeyError:
+        raise AstraError(f"unknown job {target}: it never started on this server, or its process restarted "
+                         "(jobs do not survive a restart — re-run the flight segment)") from None
+    if state != "running":
+        return {"aborted": False, "job_id": target, "state": state,
+                "note": f"job {target} already finished ({state}); read it with fly_poll instead of aborting"}
+    try:
+        CONFIG.stop_file.parent.mkdir(parents=True, exist_ok=True)
+        CONFIG.stop_file.write_text(f"{target}\n", encoding="utf-8")
+    except OSError as exc:
+        raise AstraError(f"could not write the stop file {CONFIG.stop_file}: {exc}",
+                         "the reflex keeps flying; watch it with fly_poll and let its interlocks end it") from None
+    return {"aborted": True, "job_id": target, "stop_file": str(CONFIG.stop_file),
+            "note": ("the reflex stops at its next tick and pauses the game; read the report with "
+                     f"fly_poll('{target}') — it ends with stopped_by.kind='cancel'")}
 
 
 @tool("fly")
@@ -120,7 +183,7 @@ def fly_until(
                   physics_warp=physics_warp, exit_throttle=exit_throttle, label="fly_until",
                   trace_points=trace_points)
     if background:
-        return jobs.start("fly_until", lambda: fly(**kwargs))
+        return jobs.start("fly_until", _abortable(lambda: fly(**kwargs)))
     return fly(**kwargs)
 
 
@@ -178,7 +241,7 @@ def fly_burn(
                   trim_mps=trim_mps, auto_stage=auto_stage, stop_when=stop_when,
                   remove_node=remove_node, max_axis_offset_deg=max_axis_offset_deg, plan=plan)
     if background:
-        return jobs.start("fly_burn", lambda: _burn.execute_node(**kwargs))
+        return jobs.start("fly_burn", _abortable(lambda: _burn.execute_node(**kwargs)))
     return _burn.execute_node(**kwargs)
 
 
@@ -347,7 +410,7 @@ def fly_descent(
         return _collect_descent_report(report, guide)
 
     if background:
-        return jobs.start("fly_descent", flight)
+        return jobs.start("fly_descent", _abortable(flight))
     return flight()
 
 
