@@ -312,6 +312,7 @@ class DescentGuidance:
         self.target_note: str | None = None
         self._target_pos: vec.Vec | None = None
         self.target_tgo: float | None = None  # diagnostic: last time-to-go of the divert loop
+        self.tgo_s = 0.0  # the horizon the divert is planned over (0: fall back to a bisected stop)
         self.last_tilt = 0.0  # diagnostic: deg of the last commanded thrust tilt (terminal law)
         self.last_hn = 0.0  # diagnostic: |horizontal command| (m/s²) of the last terminal tick
         self.dbg_dh = 0.0  # diagnostic: |horizontal distance to the target| (m)
@@ -389,7 +390,17 @@ class DescentGuidance:
         vel = ctx.stream("vel_brf", ctx.vessel.velocity, ctx.brf)
         up = vec.unit(pos)
         g_vec = vec.scale(up, -g)
-        T, feasible = solve_tgo(pos, vel, r_d, g_vec, (1.0 - self.reserve) * a_max)
+        a_use = (1.0 - self.reserve) * a_max
+        if self.tgo_s > 0.0:
+            # The horizon comes from the distance the divert still has to cover (`step` recomputes it every
+            # tick), not from the vertical stop: a horizon read off the brake shortens when the brake
+            # softens, which weakens the demand, which softens the brake again. A |u0| bisection instead
+            # picks the free-fall branch and asks a kilometre inside 2-3 s (2026-12-06 hop test: a 1 km
+            # target handed over 1150 m up landed 709 m short).
+            T = self.tgo_s
+            feasible = True
+        else:
+            T, feasible = solve_tgo(pos, vel, r_d, g_vec, a_use)
         self.target_tgo = round(T, 1)
         u0 = zem_zev_accel(pos, vel, r_d, g_vec, T)
         if not feasible and self.target_note is None:
@@ -443,10 +454,31 @@ class DescentGuidance:
         """The brake's (throttle, thrust direction): the gate-holding (or air-holding) throttle and,
         with a target, its direction tilted toward the ZEM/ZEV command — the thrust axis stays the
         anti-velocity one, only deviated by what the vertical duty does not need."""
-        if self.target is None or ctx is None or thr <= 0.0:
+        if self.target is None or ctx is None:
             return thr, None
-        a_base = self.accel_of(thr, a_max)
         up_now, horiz_now = self._frame(ctx)
+        a_use = (1.0 - self.reserve) * a_max
+        h_cmd = self._target_horizontal(ctx, g, a_max)
+        if h_cmd is None:
+            return thr, None
+        # Funding: an engine-off coast, or a throttle sized only to hold the sink, leaves tan(max_tilt) of
+        # *its own* acceleration for the divert. When the demand needs more sideways acceleration than
+        # that, raise the vertical command until the tilted vector delivers it — a harder brake stops
+        # sooner and higher, which holds the gate and buys the divert time. The coast has to be funded
+        # too: returning no steer at all while the throttle is zero stopped the divert dead in its tracks
+        # (2026-12-06 hop test and simulator: 1 km goal, lateral speed stalled at a few m/s).
+        a_base = self.accel_of(max(thr, 0.0), a_max)
+        a_lat = min(vec.norm(h_cmd), a_use * math.sin(math.radians(self.max_tilt)))
+        # Raise the throttle until the vector that carries both duties at once (vertical a_base, lateral
+        # a_lat) fits the budget. Not up to the lateral demand's *own* requirement (a_lat / tan(max_tilt)):
+        # that lands on a_use itself, and at full vertical authority there is no tilt left for the divert
+        # at all — the two duties then cancel each other (2026-12-06 simulator: full throttle, zero tilt).
+        mag = min(0.999 * a_use, math.hypot(a_base, a_lat))
+        if mag > a_base:
+            thr = max(thr, self.throttle_for(mag, a_max))
+            a_base = self.accel_of(thr, a_max)
+        if thr <= 0.0:
+            return thr, None
         base = vec.unit(vec.scale(vec.add(vec.scale(up_now, vs), horiz_now), -1.0))  # the plain burn
         steer = self._tilt_toward_target(ctx, base, a_base, hs, h, g, a_max)
         if steer is None:
@@ -883,6 +915,13 @@ class DescentGuidance:
         if not (_f(q) and q > AIR_CONTROL_Q_PA and speed > 1.0):
             return None
         v_hold = speed * math.sqrt(AIR_CONTROL_Q_PA / q)  # fastest sink this air allows
+        if self.tgo_s > 0.0 and _f(m.get("surface_altitude")):
+            # A divert that needs longer than the fall gives would arrive late: sink only as fast as the
+            # divert's own clock allows. It is the vertical channel following the lateral plan instead
+            # of the two being planned apart (2026-12-06: a 1 km target lost half its reach to a sink
+            # the divert could not keep up with).
+            room = max(self.height(m) - self.h_term, 0.0)
+            v_hold = min(v_hold, room / self.tgo_s)
         a_hold = g + self.k_sink * (-v_hold - vs)
         return self.throttle_for(min(max(a_hold, self.a_min), a_max), a_max)
 
@@ -993,6 +1032,17 @@ class DescentGuidance:
             return 0.0, None
         gate = self.gate_height(m)
         radius = self.radius_m + m["altitude"] if _f(m.get("altitude")) else self.radius_m
+        self.tgo_s = 0.0
+        if self.target is not None and a_use > 0.0:
+            # The divert sets the clock: a rest-to-rest move of `dist` under a lateral authority of
+            # a_use·sin(max_tilt) takes 2·sqrt(dist/a_lat). Deriving it from the distance (not from the
+            # current sink or throttle) keeps the plan stable: a horizon read off the brake shrinks when
+            # the brake softens, which weakens the demand, which softens the brake again (2026-12-06
+            # simulator: the 1 km demand fell from 11 to 5 m/s² in one second and the landing sat 397 m
+            # short).
+            a_lat_max = a_use * math.sin(math.radians(self.max_tilt))
+            if a_lat_max > 0.05:
+                self.tgo_s = min(600.0, max(2.0, 2.0 * math.sqrt(self._target_distance(m) / a_lat_max)))
         self._watch_fuel(ctx, m, speed, vs, g, a_max, now)  # fuel watch above the terminal gate (chutes)
         if self.phase == "terminal" and gate > 2.0 * self.h_term:
             self.phase = "coast"  # the ground fell away (or a far peak was forgotten): brake again from here

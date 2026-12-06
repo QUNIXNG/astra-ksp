@@ -529,3 +529,36 @@ def test_a_kilometre_divert_is_flown_while_braking():
     assert r.soft, r
     assert r.propellant_used_kg < 900.0, r.propellant_used_kg
     assert guide.touchdown and guide.touchdown["target_offset_m"] <= 60.0, guide.touchdown
+
+
+def _aero_hop_test(target_m: float | None = 1_000.0):
+    """The same hand-over, but in Kerbin's air with the drivetrain of a real lander: hull drag, a
+    centre of pressure behind the centre of mass, and a flight computer that cannot turn instantly.
+    The offline model without any of that could not see the 2026-12-06 hop-test failures at all."""
+    body = Body(radius_m=600_000.0, surface_g=9.81, atmosphere=Atmosphere())
+    lander = Lander(mass_kg=3_920.0, thrust_n=168_000.0, propellant_kg=1_900.0, isp_s=271.0,
+                    bottom_m=-3.72, hull_cd_a_m2=1.0, aero_arm_m=1.2, inertia_kg_m2=8_000.0,
+                    control_torque_nm=11_700.0)
+    sim = Sim(body, lander, altitude_m=1_110.0, lon_deg=0.0, horizontal_mps=1.0, vertical_mps=-31.0)
+    target = None if target_m is None else (0.0, math.degrees(target_m / 600_000.0))
+    guide = guidance(reserve=0.2, touchdown_mps=1.0, terminal_alt_m=80.0, max_divert_m=5_000.0,
+                     max_tilt_deg=25.0, target=target)
+    return sim.run(guide, t_max=200.0), guide, sim
+
+
+def test_an_air_divert_of_a_kilometre_arrives_on_the_point():
+    """Regression (2026-12-06, simulator with the air model): with the divert planned over the sink the
+    brake happened to be holding, the plan shrank as the brake softened — the demand fell from 11 to
+    5 m/s² in one second and the landing sat 495 m short of a 1 km point (1613 m short of 2 km). The
+    horizon now comes from the distance and the sink follows the divert's own clock."""
+    r, guide, sim = _aero_hop_test(1_000.0)
+    assert r.soft, r
+    assert guide.touchdown and guide.touchdown["target_offset_m"] <= 60.0, guide.touchdown
+
+
+def test_the_air_divert_clock_does_not_slow_a_plain_descent():
+    """The divert sets the clock only when there is a target: without one the descent keeps the sink
+    the air allows, so a plain landing costs what it did before the divert was replanned."""
+    r, guide, sim = _aero_hop_test(None)
+    assert r.soft, r
+    assert r.propellant_used_kg < 1_000.0, r.propellant_used_kg

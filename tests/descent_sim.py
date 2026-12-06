@@ -77,6 +77,10 @@ class Lander:
     chute_full_cd_a_m2: float = 0.0  # ...and once fully deployed (large)
     chute_full_deploy_s: float = 1.0  # semi -> full deployment delay (the stock chute's ~1 s)
     chute_count: int = 1  # parachutes exposed via parts.parachutes; the drag budgets are combined
+    hull_cd_a_m2: float = 0.0  # Cd*A of the hull itself: air drag whether or not the chutes are out
+    aero_arm_m: float = 0.0  # centre of pressure behind the centre of mass: > 0 weathercocks the nose
+    inertia_kg_m2: float = 0.0  # rotational inertia about the lateral axis; 0: the pointing is kinematic
+    control_torque_nm: float = 0.0  # reaction wheels plus engine gimbal: what may fight the airflow
 
     @property
     def has_chutes(self) -> bool:
@@ -213,6 +217,7 @@ class Sim:
         self.mass = lander.mass_kg
         self.propellant = lander.propellant_kg
         self.situation = "flying"
+        self.angle_rate = 0.0  # rad/s, only used when the lander has a torque model
         self.t = 0.0  # game time: the guidance's 1 s cadences and timers run on metrics['ut']
 
     # -- geometry ------------------------------------------------------------------------------
@@ -228,6 +233,7 @@ class Sim:
         alt = r - self.body.radius_m
         m = {"altitude": alt, "surface_altitude": alt - self.body.terrain(self.lon()),
                 "vertical_speed": vs, "horizontal_speed": hs, "surface_speed": math.hypot(*self.vel),
+                "dynamic_pressure": (0.5 * self.body.density(alt) * (self.vel[0] ** 2 + self.vel[1] ** 2)),
                 "local_g": self.body.mu / r ** 2, "mass": self.mass,
                 "available_thrust": self.lander.thrust_n if self.propellant > 0 else 0.0,
                 "min_thrust": self.lander.min_thrust_n if self.propellant > 0 else 0.0,
@@ -244,11 +250,36 @@ class Sim:
         if target is None or vec.norm(target) < 1e-9:
             return
         want = math.atan2(target[2], target[0])
+        if self.lander.inertia_kg_m2 > 0.0 and self.lander.control_torque_nm > 0.0:
+            self._turn(want, dt)
+            return
         if self.lander.slew_dps is None:
             self.pointing = want
             return
         step = math.radians(self.lander.slew_dps) * dt
         self.pointing += max(-step, min(step, _wrap(want - self.pointing)))
+
+    def _turn(self, want: float, dt: float) -> None:
+        """Turn the pointing toward `want` with a limited control torque against the airflow, instead of
+        snapping it there: q·Cd·A acting at a centre of pressure behind the centre of mass weathercocks
+        the nose into the velocity, so holding a commanded tilt at high q is what the control torque has
+        to win. Behind the saturation the vessel goes where the air takes it, which is what the airless
+        model cannot show (it lets any tilt hold at once)."""
+        lander = self.lander
+        inertia = lander.inertia_kg_m2
+        hold = lander.control_torque_nm
+        err = _wrap(want - self.pointing)
+        kp = hold / math.radians(5.0)  # ~5 deg of error asks for the whole authority
+        kd = 2.0 * math.sqrt(kp * inertia)  # about critically damped
+        torque = max(-hold, min(hold, kp * err - kd * self.angle_rate))
+        speed = math.hypot(*self.vel)
+        if lander.aero_arm_m > 0.0 and speed > 0.01:
+            alpha = _wrap(math.atan2(self.vel[1], self.vel[0]) - self.pointing)
+            rho = self.body.density(math.hypot(*self.pos) - self.body.radius_m)
+            force = 0.5 * rho * speed * speed * lander.hull_cd_a_m2
+            torque += lander.aero_arm_m * force * math.sin(alpha)  # the nose follows the airflow
+        self.angle_rate += torque / inertia * dt
+        self.pointing += self.angle_rate * dt
 
     def _chute_cd_area(self) -> float:
         """Combined Cd*A of the canopies in the airflow: a small area while semi-deployed, the full
@@ -266,12 +297,12 @@ class Sim:
         return total / len(self.chutes)
 
     def _drag(self, speed: float, altitude_m: float) -> float:
-        """Drag force magnitude, opposing the velocity: quadratic dynamic pressure on the canopy area
-        in an atmosphere (F = ½ρv²·Cd·A), the old linear chute_drag_n budget on an airless body (no
-        air to make dynamic pressure with)."""
+        """Drag force magnitude, opposing the velocity: quadratic dynamic pressure on the hull (and the
+        canopy area, in an atmosphere), the old linear chute_drag_n budget on an airless body (no air to
+        make dynamic pressure with)."""
         if self.body.atmosphere is not None:
-            area = self._chute_cd_area()
-            return 0.5 * self.body.density(altitude_m) * speed * speed * area if area > 0.0 else 0.0
+            q_area = 0.5 * self.body.density(altitude_m) * speed * speed
+            return q_area * (self.lander.hull_cd_a_m2 + self._chute_cd_area())
         return self.lander.chute_drag_n * speed if self.chutes_deployed else 0.0
 
     def _advance(self, thr: float, dt: float) -> None:
