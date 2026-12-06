@@ -531,6 +531,35 @@ def test_vessel_box_ignores_parts_with_broken_bounds():
     assert lo == [-3.1, -1.0, -1.0] and hi == [2.2, 1.0, 1.0]
 
 
+def test_vessel_box_ignores_a_part_box_far_bigger_than_the_part():
+    """liquidEngine2.v2 reports a 20 m box under an engine that is 0.4 m below the CoM; taking it put
+    the lander's lowest point 20 m down, so the descent guidance believed it had landed at 20 m of
+    altitude, cut the engine and dropped the craft (2026-12-06 hop test)."""
+    from astra.telemetry import vessel_box
+
+    class P:
+        def __init__(self, lo, hi, pos):
+            self._box, self._pos = (lo, hi), pos
+
+        def bounding_box(self, frame):
+            return self._box
+
+        def position(self, frame):
+            return self._pos
+
+    class V:
+        class parts:
+            all = [P((2.18, -0.42, -0.42), (2.36, 0.42, 0.41), (2.27, 0.0, 0.0)),
+                   P((1.5, -0.63, -0.63), (2.22, 0.63, 0.63), (1.9, 0.0, 0.0)),
+                   P((-0.4, -0.63, -0.63), (1.55, 0.63, 0.63), (0.54, 0.0, 0.0)),
+                   P((-20.11, -0.62, -0.62), (-0.31, 0.62, 0.62), (-0.37, 0.0, 0.0)),  # the LV-T45
+                   P((-3.72, -0.23, -0.8), (-1.48, 0.22, 1.17), (-2.05, 0.0, 0.38))]
+
+    lo, hi = vessel_box(V, None)
+    assert lo[0] == pytest.approx(-3.72), lo
+    assert hi[0] == pytest.approx(2.36), hi
+
+
 def test_parse_attitude_modes():
     assert isinstance(laws.parse_attitude("keep"), laws.KeepAttitude)
     assert isinstance(laws.parse_attitude({"mode": "hold", "pitch": 80, "heading": 90}), laws.HoldPitchHeading)

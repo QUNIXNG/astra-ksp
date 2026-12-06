@@ -264,6 +264,35 @@ def test_fuel_watch_deploys_chutes_when_the_stage_dv_is_unknown_and_height_first
     assert r.contact, r
 
 
+def test_a_handover_while_still_climbing_says_nothing_was_checked():
+    """Real flight 20261206 (探月4号): handed over at 36 km climbing at +744 m/s, the kinematic floor and
+    the stage-Δv pre-check were both skipped (they only run while descending), the brake burned the
+    whole 1452 m/s and the vessel flamed out still 47 km up. It must at least say so."""
+    body = Body(terrain=flat, **MUN)
+    lander = Lander(mass_kg=6_770.0, thrust_n=60_000.0, propellant_kg=3_700.0)
+    sim = Sim(body, lander, altitude_m=14_000.0, lon_deg=0.0, horizontal_mps=400.0, vertical_mps=120.0)
+    guide = guidance(reserve=0.2)
+    sim.run(guide)
+    assert guide.handover_note, "a climbing hand-over must be reported"
+    assert "still climbing" in guide.handover_note, guide.handover_note
+    assert "nothing has checked" in guide.handover_note, guide.handover_note
+
+
+def test_fuel_watch_without_chutes_reports_but_never_deploys():
+    """chutes=False: the watch still judges the tank (the caller sees why the descent is doomed) but
+    deploys nothing — that would be a state change nobody ordered."""
+    guide = guidance(reserve=0.05, chutes=False)
+    deployed: list[int] = []
+    guide._deploy_chutes = lambda ctx: deployed.append(1) or 1
+    m = {"vertical_speed": -180.0, "horizontal_speed": 5.0, "surface_speed": 180.1,
+         "stage_dv": float("nan"), "stage_propellant": 0.0}
+    guide._watch_fuel(ctx=None, m=m, speed=180.1, vs=-180.0, g=1.63, a_max=0.0, now=100.0)
+    assert deployed == [], "chutes=False must not deploy anything"
+    assert not guide.chute_assisted
+    assert guide.fuel_note and "chutes=False" in guide.fuel_note, guide.fuel_note
+    assert guide.watch_dbg["acted"] is False
+
+
 def test_chute_assist_requires_the_craft_to_carry_chutes():
     """chutes=True on a craft without parachutes: the refusal must still fire, not pretend."""
     body = Body(terrain=flat, **MUN)
@@ -435,3 +464,68 @@ def test_stall_guard_counts_to_the_lowest_point():
     # via height(): 20 m to impact; via raw surface_altitude: 10 s — the guard must see the shorter one
     assert guide.height(m) == pytest.approx(20.0)
     assert guide.height(m) < m["surface_altitude"]
+
+
+def _hop_test(hand_over_off_deg: float = 0.0, slew_dps: float | None = None,
+              target_m: float | None = 300.0):
+    """The 2026-12-06 hop test: an 8-part Kerbin lander (3.92 t, 168 kN, 1.9 t of fuel) handed over
+    1110 m up at -31 m/s, aiming `target_m` north (None: land on the natural point). Returns
+    (result, guidance, sim)."""
+    body = Body(radius_m=600_000.0, surface_g=9.81)
+    lander = Lander(mass_kg=3_920.0, thrust_n=168_000.0, propellant_kg=1_900.0, isp_s=271.0,
+                    slew_dps=slew_dps)
+    sim = Sim(body, lander, altitude_m=1_110.0, lon_deg=0.0, horizontal_mps=1.0, vertical_mps=-31.0,
+              pointing_off_deg=hand_over_off_deg)
+    # the target is (lat, lon) in degrees — Kerbin is 600 km in radius here, so one metre is 1/600_000 rad
+    target = None if target_m is None else (0.0, math.degrees(target_m / 600_000.0))
+    guide = guidance(reserve=0.2, touchdown_mps=1.0, terminal_alt_m=80.0, max_divert_m=5_000.0,
+                     max_tilt_deg=25.0, target=target)
+    return sim.run(guide, t_max=150.0), guide, sim
+
+
+def test_a_high_handover_keeps_the_engine_off_until_the_burn():
+    """Regression (hop test run 1-3, 2026-12-06): handed over 1.1 km up with the landing burn still
+    thousands of metres away, the brake phase latched on the first tick (the vessel was still turning)
+    and then held 'the lowest throttle that still stops by the gate' — about 1 g — for the whole
+    descent. Three flights burned 1.9 t of fuel hovering down and crashed; the same hand-over lands
+    on about 520 kg when the engine stays off until the stop prediction runs out of height."""
+    r, guide, sim = _hop_test()
+    assert r.soft, r
+    assert guide.touchdown and guide.touchdown["target_offset_m"] <= 60.0, guide.touchdown
+    assert r.propellant_used_kg < 700.0, r.propellant_used_kg  # ~520 kg: coast to the burn
+
+
+def test_a_handover_pointing_away_costs_fuel_but_still_lands():
+    """Same hop, handed over 60 deg off surface retrograde turning at 8 deg/s. The brake phase is held
+    with the engine off through the turn (it cannot coast, the pointing gate would starve it), then
+    the burn starts when the height no longer covers the stop — it must not turn into a 1 g crawl.
+    No target here: an 8 deg/s slew is too slow to also carry a divert from the same hand-over."""
+    r, guide, sim = _hop_test(hand_over_off_deg=60.0, slew_dps=8.0, target_m=None)
+    phases = [p for _, p in r.phase_log]
+    # The brake may be entered while the turn is still running, but it must not stick: once the margin
+    # is comfortable the phase has to go back to coast (latching there is the 1 g crawl).
+    assert "brake" in phases and "coast" in phases[phases.index("brake") + 1:], phases
+
+
+def test_a_targeted_terminal_does_not_hover_above_the_ground():
+    """Regression (hop test run 3, 2026-12-06): below the hover height the position spring kept
+    pushing at the target, so the drift it created tripped the hover and the lander held 3 m above
+    the ground until the fuel ran out. Past the hover height the target is dropped for damping only
+    and the lander sets down, a few metres off."""
+    r, guide, sim = _hop_test()
+    assert r.contact, r
+    assert r.time_s < 60.0, r.time_s
+    assert guide._hover_at is None, guide._hover_at  # no hover lock above the ground
+    assert guide.touchdown and guide.touchdown["target_offset_m"] <= 100.0, guide.touchdown
+
+
+def test_a_kilometre_divert_is_flown_while_braking():
+    """Regression (hop test run 22, 2026-12-06): the brake phase used to fly a plain retrograde burn
+    and leave every lateral metre to the terminal phase, which can close about 290 m from its own
+    gate — a 1 km target handed over 1119 m up landed 710 m short. The brake now tilts its burn (and
+    hands over to the height-first brake when the gate-holding throttle cannot cover the distance),
+    so the same hand-over arrives on the point for about 780 kg instead of 520."""
+    r, guide, sim = _hop_test(target_m=1_000.0)
+    assert r.soft, r
+    assert r.propellant_used_kg < 900.0, r.propellant_used_kg
+    assert guide.touchdown and guide.touchdown["target_offset_m"] <= 60.0, guide.touchdown

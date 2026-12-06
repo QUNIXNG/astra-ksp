@@ -52,6 +52,12 @@ PRE_ALIGN_ZERO_DEG = 45.0  # ...fades from full at ALIGN_FULL_DEG to none at thi
 WRONG_WAY_DEG = (90.0, 135.0)  # once aligned, only thrust aimed against the command fades (full, none)
 ZEV_T_TERMINAL_S = 3.0  # time-to-go of the terminal lateral position loop (a PD controller in disguise)
 DIVERT_REWORK_FRAC = 0.7  # a brake-phase ZEM/ZEV demand above this fraction of the budget reworks the brake
+HOVER_MAX_S = 4.0  # a hover that cannot kill the drift in this long sets down anyway (it never will
+DEBUG_DT_S = 0.25  # per-tick debug sampling: 600 rows then cover 150 s, not the first 12 s
+COAST_MARGIN_FRAC = 0.9  # with this much of the height budget still unexploited no burn is needed yet
+COAST_HYSTERESIS = 0.8  # leave the air hold well before dropping back to an engine-off coast
+AIR_CONTROL_Q_PA = 250.0  # coasting is engine-off only below this dynamic pressure: above it the
+# thrust vector is what holds a tail-first fall steady (the reaction wheel alone loses to the airflow)
 STALL_MAX_S = 240.0  # stall abort ceiling when the time to impact is not the binding constraint
 STALL_MIN_S = 20.0  # stall budget floor far from the ground (only binds when half the fall exceeds it)
 SAS_Q_LIMIT_PA = 20000.0  # above this dynamic pressure SAS cannot out-turn the airflow: do not pretend
@@ -274,7 +280,8 @@ class DescentGuidance:
         self.brake_ready = True  # the throttle law knows the pointing: False until the vessel first
         # points close to the braking command (a brake handed over misaligned cannot be applied on a
         # dime, so the coast must not rely on a stop the gated throttle cannot yet fly)
-        self.brake_used = False  # real braking thrust has been applied: after it the brake is sticky
+        self.brake_used = False  # the burn is due and under way: after it the brake is sticky
+        self.brake_thrust_flowed = False  # diagnostics: a gated-open brake actually pushed (fly report)
         # and never returns to the coast (a return at the stop-prediction boundary would chatter)
         self._peaks: list[tuple[vec.Vec, float]] = []  # remembered peaks ahead: (unit vector, height)
         self.stop_ahead_m = 0.0  # predicted ground distance of the braking burn
@@ -305,11 +312,22 @@ class DescentGuidance:
         self.target_note: str | None = None
         self._target_pos: vec.Vec | None = None
         self.target_tgo: float | None = None  # diagnostic: last time-to-go of the divert loop
+        self.last_tilt = 0.0  # diagnostic: deg of the last commanded thrust tilt (terminal law)
+        self.last_hn = 0.0  # diagnostic: |horizontal command| (m/s²) of the last terminal tick
+        self.dbg_dh = 0.0  # diagnostic: |horizontal distance to the target| (m)
+        self.dbg_vh = 0.0  # diagnostic: |horizontal velocity| in the body-fixed frame (m/s)
+        self.dbg_cos = 0.0  # diagnostic: cos between the horizontal command and the target bearing
         # Minimum-throttle engines (2026-12): an engine with minThrust > 0 produces
         # minThrust + throttle·(maxThrust−minThrust) when lit, so throttle 0.5 no longer means half
         # thrust. a_min is the minimum-thrust acceleration at the current mass; 0 = fully throttleable.
         self.a_min = 0.0
         self.min_thrust_note: str | None = None
+        # Hand-over honesty (2026-12, real flight 20261206): a descent ordered while the vessel is
+        # still climbing skips both the kinematic floor and the stage-Δv pre-check, so the caller is
+        # told nothing was verified. Informational only: refusing would be worse than trying.
+        self.handover_note: str | None = None
+        # The fuel watch's read-only verdict when chutes=False: what it would have deployed on.
+        self.fuel_note: str | None = None
 
     def _a_min_of(self, m: dict, a_max: float) -> float:
         mt, mass = m.get("min_thrust"), m.get("mass")
@@ -378,7 +396,92 @@ class DescentGuidance:
             self.target_note = (f"the target needs more thrust than {(1.0 - self.reserve) * a_max:.1f} m/s² "
                                 "allows; diverting as far as the budget reaches")
         h = self._horiz_of(u0, up)
+        # diagnostic: how far the target still is, how fast the vessel is sliding, and whether the
+        # command still points at the target (a negative cosine means the loop is running away)
+        dh = self._horiz_of(vec.sub(r_d, pos), up)
+        self.dbg_dh = vec.norm(dh)
+        self.dbg_vh = vec.norm(self._horiz_of(vel, up))
+        self.dbg_cos = (vec.dot(vec.unit(h), vec.unit(dh))
+                        if vec.norm(h) > 1e-6 and vec.norm(dh) > 1e-6 else 0.0)
         return h if vec.norm(h) > 1e-6 else None
+
+    def _tilt_toward_target(self, ctx, base: vec.Vec, a_base: float, drift: float, h: float,
+                            g: float, a_max: float) -> vec.Vec | None:
+        """`base` (a thrust direction) tilted toward the ZEM/ZEV command, by no more than the leftover
+        authority allows (None: leave the burn alone).
+
+        The brake used to return no direction at all, so the divert only happened in the terminal
+        phase, and from the terminal gate down a 1 km target closes 290 m and no more (2026-12-06
+        hop test: handed over 1119 m up 1000 m off, landed 710 m short). The tilt is a *deviation
+        from the burn already commanded*, not a replacement for it: the 565 m/s sideways kill of a
+        Mun approach must survive, and a target sitting on the natural touchdown point must cost
+        nothing. A drift the remaining height cannot kill is not built at all — then the command
+        only decelerates, still within that budget.
+        """
+        if self.target is None or a_base <= 1e-6:
+            return None
+        h_cmd = self._target_horizontal(ctx, g, a_max)
+        if h_cmd is None:
+            return None
+        _, horiz = self._frame(ctx)
+        a_use = (1.0 - self.reserve) * a_max
+        cap = min(math.tan(math.radians(self.max_tilt)) * a_base,
+                  math.sqrt(max(0.0, a_use * a_use - a_base * a_base)))
+        if cap <= 1e-9:
+            return None
+        room = max(h - self.hover_h, 0.0)
+        if drift > 1e-6 and drift * drift > 2.0 * cap * room and vec.norm(horiz) > 1e-6:
+            h_used = vec.scale(vec.unit(horiz), -cap)
+        else:
+            h_used = vec.scale(vec.unit(h_cmd), min(vec.norm(h_cmd), cap))
+        if vec.norm(h_used) <= 1e-9:
+            return None
+        return vec.unit(vec.add(vec.scale(base, a_base), h_used))
+
+    def _brake_steer(self, ctx, thr: float, vs: float, hs: float, h: float, g: float,
+                     a_max: float) -> tuple[float, vec.Vec | None]:
+        """The brake's (throttle, thrust direction): the gate-holding (or air-holding) throttle and,
+        with a target, its direction tilted toward the ZEM/ZEV command — the thrust axis stays the
+        anti-velocity one, only deviated by what the vertical duty does not need."""
+        if self.target is None or ctx is None or thr <= 0.0:
+            return thr, None
+        a_base = self.accel_of(thr, a_max)
+        up_now, horiz_now = self._frame(ctx)
+        base = vec.unit(vec.scale(vec.add(vec.scale(up_now, vs), horiz_now), -1.0))  # the plain burn
+        steer = self._tilt_toward_target(ctx, base, a_base, hs, h, g, a_max)
+        if steer is None:
+            return thr, None
+        cos_t = max(math.cos(math.radians(atan_tilt(steer, base))), 0.2)
+        return max(thr, self.throttle_for(
+            min((1.0 - self.reserve) * a_max, a_base / cos_t), a_max)), steer
+
+    def _divert_needs_height_first(self, ctx, m: dict, g: float, a_max: float, gate: float, h: float,
+                                   speed: float, hs: float, vs: float, radius: float,
+                                   budget: float) -> bool:
+        """Whether the target is out of reach of the brake's own lateral budget.
+
+        Retrograde braking can only stop long, never short, and the gate-holding throttle leaves just
+        tan(max_tilt) of *its own* acceleration for the divert — a few hundred metres, not a kilometre.
+        Compare the distance left with what that budget covers in the time the brake still has, and
+        hand a farther descent to the height-first brake, which thrusts at full authority and tilts
+        whatever it is not using to brake (2026-12-06 hop test: a 1 km target handed over 1150 m up
+        landed 709 m short with the plain brake, and the divert never fired in air because the
+        air-holding branch returned before the steer).
+        """
+        thr = self._brake_throttle(gate, speed, vs, hs, g, a_max, radius)
+        if thr is None:
+            return False
+        h_cmd = self._target_horizontal(ctx, g, a_max)
+        if h_cmd is None:
+            return False
+        a_base = self.accel_of(thr, a_max)
+        coverable = (math.tan(math.radians(self.max_tilt)) * a_base
+                     * min(stop_prediction(speed, vs, hs, g, a_base, self.v_term, radius,
+                                           budget + 1.0)[2], PREDICT_MAX_S) ** 2 / 4.0)
+        _, horiz_b = self._frame(ctx)
+        behind = vec.dot(h_cmd, horiz_b) < 0.0
+        return (behind and vec.norm(h_cmd) > DIVERT_REWORK_FRAC * (1.0 - self.reserve) * a_max) \
+            or self._target_distance(m) > coverable
 
     def _check_target(self, ctx, m: dict, a_max: float, g_s: float) -> None:
         """Pre-check a targeted descent: the target must be within max_divert_m, and the current
@@ -594,6 +697,15 @@ class DescentGuidance:
             if not self._can_assist_with_chutes(ctx, "no thrust is available", m):
                 raise AstraError("no thrust available for the descent", "stage or activate the landing engine first")
         g_s = self._surface_g(m)
+        vs0 = m.get("vertical_speed") or 0.0
+        if vs0 > 0.0:
+            stage_dv = m.get("stage_dv")
+            have = (f"this stage's {stage_dv:.0f} m/s of Δv" if _f(stage_dv) and stage_dv > 0
+                    else "this stage's Δv (unreadable)")
+            self.handover_note = (
+                f"handed over at +{vs0:.0f} m/s, still climbing: the brake and fuel pre-checks only run "
+                f"once the vessel is descending, so nothing has checked whether {have} can land it — "
+                f"watch stage_dv_warning/fuel_watch in the report")
         if (1 - self.reserve) * a_max <= g_s:
             if not self._can_assist_with_chutes(ctx, "thrust cannot even hold against gravity", m):
                 raise AstraError(f"usable thrust {(1 - self.reserve) * a_max:.2f} m/s² cannot hold against surface "
@@ -683,7 +795,7 @@ class DescentGuidance:
         back to the height-first brake, deploy the chutes as drag and keep flying. Deployment is
         accepted even in near vacuum (the canopies semi-deploy once the air thickens), so no immediate
         canopy confirmation is demanded and the refusal never raises mid-descent."""
-        if not self.chutes or self.chute_assisted or now - self._fuel_watch_at < 5.0:
+        if self.chute_assisted or now - self._fuel_watch_at < 5.0:
             self.watch_dbg = {"n": self.watch_n, "skipped": True, "vs": vs, "speed": speed,
                               "stage_dv": m.get("stage_dv"), "prop": m.get("stage_propellant"),
                               "a_max": a_max, "now": now, "chutes": self.chutes,
@@ -714,6 +826,15 @@ class DescentGuidance:
             self.watch_dbg = {"n": self.watch_n, "why": None, "vs": vs, "speed": speed,
                               "stage_dv": m.get("stage_dv"), "prop": m.get("stage_propellant"),
                               "a_max": a_max, "now": now, "height_first": self.height_first}
+            return
+        if not self.chutes:
+            # No parachute order: report, never act. Deploying would be a state change nobody asked
+            # for, but staying silent is how flight #1 of the 2026-12 test burned dry unnoticed.
+            self.fuel_note = (f"the fuel watch would deploy the chutes here ({why}), but chutes=False: "
+                              "the descent continues on the engines it has left")
+            self.watch_dbg = {"n": self.watch_n, "why": why, "acted": False, "vs": vs, "speed": speed,
+                              "stage_dv": m.get("stage_dv"), "prop": m.get("stage_propellant"),
+                              "a_max": a_max, "now": now, "chutes": False}
             return
         told = self._deploy_chutes(ctx)
         self.watch_dbg = {"n": self.watch_n, "why": why, "told": told, "open": self._chutes_open(ctx),
@@ -746,6 +867,24 @@ class DescentGuidance:
             return 0.0
         a_min = min(self.a_min, a_max)
         return a_min + max(0.0, min(1.0, thr)) * (a_max - a_min)
+
+    def _air_hold(self, m: dict, speed: float, vs: float, g: float, a_max: float) -> float | None:
+        """Throttle that pins the dynamic pressure at AIR_CONTROL_Q_PA, or None in thin air.
+
+        Coasting with the engine off is only safe where the airflow cannot out-turn the reaction
+        wheel: a tail-first fall is aerodynamically unstable, and the wheel loses from about 500 Pa
+        (probe on the hop craft 2026-12-06: the nose went 83 -> 58 deg in 3 s at q 500-1800 Pa with
+        the autopilot asking for retrograde; 0.45 and 0.7 g of thrust did not hold it either). Below
+        the limit the engine stays off and the vessel free-falls; above it the thrust vector holds the
+        sink at the fastest speed the air allows, which costs g per second instead of the 1 g crawl's
+        long slow descent but keeps control.
+        """
+        q = m.get("dynamic_pressure")
+        if not (_f(q) and q > AIR_CONTROL_Q_PA and speed > 1.0):
+            return None
+        v_hold = speed * math.sqrt(AIR_CONTROL_Q_PA / q)  # fastest sink this air allows
+        a_hold = g + self.k_sink * (-v_hold - vs)
+        return self.throttle_for(min(max(a_hold, self.a_min), a_max), a_max)
 
     def _brake_throttle(self, gate: float, speed: float, vs: float, hs: float, g: float, a_max: float,
                         radius: float) -> float | None:
@@ -781,12 +920,18 @@ class DescentGuidance:
         up, horiz = self._frame(ctx)
         g_eff = g - (hs * hs / radius if math.isfinite(radius) else 0.0)
         a_plan = 0.5 * max(a_max - self._surface_g(m), 0.1)  # plan the vertical stop on half the margin
-        room_ahead, room_below = gate - self.hold_h, h - self.hold_h
+        # The vertical profile descends over the ground below; the floor ahead only feeds the terminal
+        # gate and the stop prediction. Levelling off because that floor sat above hold_h kept the
+        # Kerbin hop test hovering 22 m over the grass with the engine lit for 90 s until it ran dry
+        # (2026-12-06: a peak 200 m ahead was remembered, so gate was 1 m while the ground was 21 m
+        # below the vessel).
+        below = min(gate, h)
+        room_ahead, room_below = below - self.hold_h, h - self.hold_h
         ff = 0.0
         if room_below < 0.0:
             vs_ref = min(self.v_term, 0.5 * -room_below)
         elif room_ahead <= 0.0:
-            vs_ref = 0.0  # terrain ahead at or above the hold height: level off while braking
+            vs_ref = 0.0  # the ground below is at the hold height: level off while braking
         else:
             s = math.sqrt(2.0 * a_plan * room_ahead)
             if gate <= self.h_term and s > self.v_term:
@@ -857,36 +1002,67 @@ class DescentGuidance:
             # Above the terminal gate the only choices are coast or brake, whatever the vertical
             # speed (level or rising at apoapsis counts as a shallow path, not as the terminal phase).
             budget = gate - self.h_term
-            drop, ground, _ = stop_prediction(speed, vs, hs, g, a_use, self.v_term, radius)
+            a_vert = a_use
+            if self.target is not None:
+                # Lateral work eats vertical authority: braking on a tilted axis keeps only the cosine
+                # of the thrust pointing up, so a divert that uses the full tilt leaves cos(max_tilt)
+                # of the stop budget. Predicting the stop on the whole of it made the burn start too
+                # late to divert (a 500 m target landed 245 m short, 2026-12-06). The cap is the tilted
+                # thrust line, not the raw ZEM/ZEV ask, which runs far past the tilt budget early on.
+                h_need = self._target_horizontal(ctx, g, a_max)
+                if h_need is not None:
+                    ah = min(vec.norm(h_need), a_use * math.sin(math.radians(self.max_tilt)))
+                    a_vert = math.sqrt(max(a_use * a_use - ah * ah, (0.3 * a_use) ** 2))
+            drop, ground, _ = stop_prediction(speed, vs, hs, g, a_vert, self.v_term, radius)
             self.stop_ahead_m = ground
-            # Coast whenever the brake could actually be applied at once and the stop prediction says
-            # there is room: the prediction assumes full thrust, but a vessel still turning toward the
-            # braking direction has its throttle held back by the pointing gate, so while the pointing
-            # gate starves the brake (brake_ready False) the guidance must keep the brake phase alive
-            # instead of coasting through the turn (a 120 deg hand-over at 3 deg/s fell 17 km while
-            # the gate held every brake tick back). A brake that has not yet fired anything returns to
-            # the coast once the pointing is there; once real braking thrust has flowed (brake_used)
-            # the brake is sticky, so the stop-prediction boundary cannot make the phase chatter.
-            if drop < budget and self.brake_ready and not self.brake_used:
+            # Coast whenever the stop prediction says there is room, once the pointing is there to fly
+            # it: the prediction assumes `a_use` (full thrust less the reserve), but a vessel still
+            # turning toward the braking direction has its throttle held back by the pointing gate, so
+            # while the gate starves the brake (brake_ready False) the guidance must keep the brake
+            # phase alive instead of coasting through the turn (a 120 deg hand-over at 3 deg/s fell
+            # 17 km while the gate held every brake tick back).
+            comfortable = drop < COAST_MARGIN_FRAC * budget
+            if comfortable and hs > self.drift_max:
+                # Killing a big sideways speed needs burn time, and every second of it is height lost:
+                # a 17 km hand-over at 300 m/s sideways that held the engine off until the drop filled
+                # the budget landed at 4 m/s of drift instead of 3. Hold off only while that cost fits.
+                t_kill = hs / max(a_use, 1e-6)
+                fall_while_killing = max(0.0, -vs) * t_kill + 0.5 * g * t_kill * t_kill
+                comfortable = drop + fall_while_killing < COAST_MARGIN_FRAC * budget
+            air = self._air_hold(m, speed, vs, g, a_max)
+            q_now = m.get("dynamic_pressure")
+            thin_air = not (_f(q_now) and q_now > COAST_HYSTERESIS * AIR_CONTROL_Q_PA)
+            if air is None and thin_air and drop < budget and self.brake_ready and not self.brake_used:
                 self.phase = "coast"
                 return 0.0, None
             self.phase = "brake"
+            if not self.height_first and thin_air and ctx is not None and self.target is not None \
+                    and self._divert_needs_height_first(ctx, m, g, a_max, gate, h, speed, hs, vs, radius,
+                                                       budget):
+                self.height_first = True
+                return self._height_first(ctx, m, g, a_max, gate, h, radius)
+            if comfortable:
+                # Not due yet: hold the brake phase (the turn happens here) with the engine off. The
+                # burn is a late hard one — coasting on the ground of "minimum throttle that still
+                # stops by the gate" kept the engine lit at ~1 g for the whole descent: the 8-part
+                # hop test handed over 1.1 km up burned its 1.9 t of fuel hovering down and crashed
+                # (2026-12-06, solved by this rule; brake_used then never latched, so the phase could
+                # never go back and the engine never went quiet).
+                #
+                # In air the engine cannot go off: a tail-first fall has no aerodynamic stability and
+                # the reaction wheel loses to the airflow (probe 2026-12-06 on the hop craft: the nose
+                # went 83 -> 58 deg in 3 s at q 500-1800 Pa with the autopilot asking for retrograde,
+                # and 0.45 / 0.7 g of thrust did not hold it either). Holding the sink the air lets it
+                # keep — pins q at AIR_CONTROL_Q_PA — keeps the thrust vector steering while losing
+                # far less to gravity than the 1 g crawl did.
+                self.stop_ahead_m = ground
+                return self._brake_steer(ctx, air if air is not None else 0.0, vs, hs, h, g, a_max)
+            if not self.brake_used:
+                self.brake_used = True  # the burn is due: sticky from here on
             if self.height_first and drop <= budget and self.brake_ready:
                 self.height_first = False  # the reserve retrograde burn holds the gate again
             if not self.height_first:
                 thr = self._brake_throttle(gate, speed, vs, hs, g, a_max, radius)
-                if thr is not None and self.target is not None:
-                    # Targeted descent: surface-retrograde braking can only stop long, never short, so
-                    # a target that lies before the natural touchdown needs the lateral authority of
-                    # the height-first brake (it holds a sink the engine can stop and spends the rest
-                    # of the thrust on the ZEM/ZEV command). A target ahead of it needs no such
-                    # rework — the plain retrograde burn plus the throttle boost below reaches it.
-                    h_cmd = self._target_horizontal(ctx, g, a_max)
-                    _, horiz_b = self._frame(ctx)
-                    if h_cmd is not None and vec.dot(h_cmd, horiz_b) < 0.0 \
-                            and vec.norm(h_cmd) > DIVERT_REWORK_FRAC * (1.0 - self.reserve) * a_max:
-                        self.height_first = True
-                        thr = None
                 if thr is not None:
                     if self.target is not None:
                         # The gate-holding throttle is a lower bound, not a ceiling: braking harder
@@ -901,7 +1077,7 @@ class DescentGuidance:
                     # look ahead as far as the burn actually commanded reaches (a lower throttle stops later)
                     self.stop_ahead_m = max(ground, stop_prediction(speed, vs, hs, g, self.accel_of(thr, a_max),
                                                                     self.v_term, radius, budget + 1.0)[1])
-                    return thr, None
+                    return self._brake_steer(ctx, thr, vs, hs, h, g, a_max)
                 self.height_first = True
             return self._height_first(ctx, m, g, a_max, gate, h, radius)
         if self.phase != "terminal" and (hs > self._hs_handover(m) or speed > 1.2 * self.v_term):
@@ -926,9 +1102,19 @@ class DescentGuidance:
         # Drift-tilt normally: small drift needs no tilt, and hovering with a needless tilt wastes the
         # vertical thrust. With a target the residual *position* error is what the tilt is for, so the
         # budget is the full max_tilt regardless of how still the lander already is (a lander hovering
-        # dead-still 200 m short of its target still has to cover those metres).
-        tilt = self.max_tilt if self.target is not None else min(self.max_tilt, self.k_tilt * drift)
-        hover = h < self.hover_h and drift > self.drift_max
+        # dead-still 200 m short of its target still has to cover those metres) — but only while there
+        # is height to spend on it. Over the last few metres a position spring cannot settle (it
+        # accelerated past the target, braked, came back: drift 0.0 -> 1.6 -> 5.1 m/s in the 2026-12-06
+        # hop test), and the hover it triggers never resolves because the spring keeps pushing again.
+        # Below the hover height the target is therefore abandoned for damping only: kill the drift
+        # and set down, whatever metres are left.
+        chasing = self.target is not None and h > self.hover_h
+        tilt = self.max_tilt if chasing else min(self.max_tilt, self.k_tilt * drift)
+        # The hover buys time to kill drift, but a limit cycle over the last metres (thrust up to hold
+        # the height, tilt to damp, drift comes back) never resolves on its own: the 8-part hop test sat
+        # 2.5 m up for 100 s at 0.16 throttle until the tank ran dry (2026-12-06). After HOVER_MAX_S the
+        # lander takes the drift it has and sets down, so the hover can never become a parking spot.
+        hover = h < self.hover_h and drift > self.drift_max and self.hovered_s < HOVER_MAX_S
         if hover and self._hover_at is not None:
             self.hovered_s += min(1.0, now - self._hover_at)
         self._hover_at = now if hover else None
@@ -947,7 +1133,7 @@ class DescentGuidance:
         elif a_v > 0:
             tilt = min(tilt, math.degrees(math.acos(a_v / a_max)))
         direction = up
-        h_cmd = self._target_horizontal(ctx, g, a_max) if self.target is not None else None
+        h_cmd = self._target_horizontal(ctx, g, a_max) if chasing else None
         if h_cmd is not None and a_v > 1e-6:
             # Deliver the horizontal ZEM/ZEV command while keeping the vertical thrust: tilt is
             # atan2(|h|, a_v), bounded by the (already vertical-first-capped) tilt budget; the
@@ -955,12 +1141,24 @@ class DescentGuidance:
             hn = vec.norm(h_cmd)
             if hn > 1e-9:
                 hn = min(hn, math.tan(math.radians(tilt)) * a_v)
-                h_cmd = vec.scale(h_cmd, hn / vec.norm(h_cmd))
+                # Speed governor (2026-12-06): the loop is right that a 200 m target needs ~10 m/s²
+                # of lateral thrust, but nothing stopped it from building 41 m/s of drift over 200 m
+                # and then needing 21 m of height to kill the last 41 m/s — it flew through the
+                # target at 67 m/s and crashed 203 m past it. What the remaining height cannot stop
+                # is not worth starting: past that point the command is pure deceleration.
+                room = max(h - self.hover_h, 0.0)
+                a_lat = max(a_v, 0.1) * math.tan(math.radians(tilt))
+                if drift > 1e-6 and drift * drift > 2.0 * a_lat * room:
+                    h_cmd = vec.scale(vec.unit(horiz), -hn)
+                else:
+                    h_cmd = vec.scale(h_cmd, hn / vec.norm(h_cmd))
                 direction = vec.unit(vec.add(vec.scale(up, a_v), h_cmd))
         elif drift > 1e-3 and tilt > 0:
             r = math.radians(tilt)
             direction = vec.add(vec.scale(up, math.cos(r)), vec.scale(vec.unit(horiz), -math.sin(r)))
         thr = self.throttle_for(a_v / max(math.cos(math.radians(atan_tilt(direction, up))), 0.2), a_max)
+        self.last_tilt = atan_tilt(direction, up)
+        self.last_hn = vec.norm(h_cmd) if h_cmd is not None else 0.0
         return thr, direction
 
 
@@ -1051,7 +1249,9 @@ class DescentThrottle(ThrottleLaw):
             gate = pointing_gate(err, self._aligned)
             thr *= gate
         if self.g.phase == "brake" and thr > 0.0:
-            self.g.brake_used = True  # real braking thrust: the brake phase is sticky from here
+            self.g.brake_thrust_flowed = True  # real braking thrust: diagnostics only, the phase latch
+            #                                     lives in the throttle law (a trickle under the gate is
+            #                                     not a burn and must not make the brake sticky)
         # Stuck-autopilot guard: in the brake phase with the vessel far off the commanded direction,
         # the autopilot should be turning. If the error barely improves for a long while the descent
         # will end as an unpowered free fall (observed on the ground: err pinned at ~176°), so fail
@@ -1132,10 +1332,21 @@ class DescentThrottle(ThrottleLaw):
             self._stall_best_err, self._stall_s, self._stall_total_s = None, 0.0, 0.0
             if getattr(self, "_sas_fallback", False):
                 self._sas_fallback = False  # turned again: the fallback served its purpose
-        if self.debug and len(self.debug_log) < 600:
+        if self.debug and len(self.debug_log) < 600 and (
+                not self.debug_log or now - self.debug_log[-1][0] >= DEBUG_DT_S):
             self.debug_log.append([round(now, 1), self.g.phase,
                                    round(err_val, 1) if err_val is not None else None,
-                                   round(gate, 2), round(thr, 3), self.g.brake_ready])
+                                   round(gate, 2), round(thr, 3), self.g.brake_ready,
+                                   round(m.get("horizontal_speed") or 0.0, 2),
+                                   round(self.g.h_term, 1), round(self.g.hold_h, 1),
+                                   round(self.g.height(m), 1),
+                                   round(self.g.floor, 1) if self.g.floor is not None else None,
+                                   round(self.g.bottom, 1), self.g.height_first,
+                                   round(m.get("altitude") or 0.0, 1),
+                                   round(self.g.gate_height(m), 1),
+                                   round(self.g.last_tilt, 1), round(self.g.last_hn, 1),
+                                   round(self.g.dbg_dh, 1), round(self.g.dbg_vh, 1),
+                                   round(self.g.dbg_cos, 2)])
         self._last_now, self._last_gate = now, gate
         return thr
 

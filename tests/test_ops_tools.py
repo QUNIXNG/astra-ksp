@@ -837,18 +837,19 @@ def test_game_status_in_flight(k):
 def test_game_launch_validates_and_passes_an_explicit_crew_list(k):
     k._scene = "space_center"
 
-    def on_launch(directory, name, site, recover, crew_list, flag):
+    def on_launch(directory, name, site, crew_list, recover, flag):
         k._scene = "flight"
-        fly_vessel(k, Vessel(f"{name} 飞船", situation=VesselSituation.pre_launch, crew=crew_list))
+        fly_vessel(k, Vessel(f"{name} 飞船", situation=VesselSituation.pre_launch, crew=crew_list or []))
     k.sc.on_launch = on_launch
     out = call("game_launch", craft="orbiter", site="launchpad", crew=["Jebediah Kerman"])
-    assert k.sc.launch_calls == [("VAB", "Orbiter 1", "LaunchPad", False, ["Jebediah Kerman"], "")]
+    # kRPC order: crew is the 4th positional, recover the 5th (krpc 0.8.0 docstring)
+    assert k.sc.launch_calls == [("VAB", "Orbiter 1", "LaunchPad", ["Jebediah Kerman"], False, "")]
     assert out["recovered_site"] is False
     assert out["vessel"]["name"] == "Orbiter 1 飞船" and out["vessel"]["situation"] == "pre_launch"
     assert "crew_missing" not in out and out["paused"] is True
     k._scene = "space_center"
     call("game_launch", craft="Probe X", site="LaunchPad", crew=[])
-    assert k.sc.launch_calls[-1][4] == []  # [] = KSP's default crew; None would not serialize
+    assert k.sc.launch_calls[-1][3] is None  # None = KSP's default crew; [] would launch it empty
     k._scene = "space_center"
     with pytest.raises(AstraError) as busy:
         call("game_launch", craft="Orbiter 1", site="LaunchPad", crew=["Bill Kerman"])
@@ -877,7 +878,7 @@ def test_game_launch_refuses_an_occupied_site_without_explicit_recovery(k):
         fly_vessel(k, Vessel(name, situation=VesselSituation.pre_launch, crew=[])))
     out = call("game_launch", craft="Orbiter 1", site="LaunchPad", crew=["Jebediah Kerman"], recover_site=True)
     assert out["recovered_site"] is True
-    assert k.sc.launch_calls[-1][3] is True
+    assert k.sc.launch_calls[-1][4] is True
 
 
 def test_game_launch_other_sites_are_not_blocked_by_the_launch_pad(k):

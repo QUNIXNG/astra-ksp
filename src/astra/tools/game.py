@@ -450,7 +450,10 @@ def game_launch(
             "choose another site, recover that vessel, or pass recover_site=true to let KSP recover it "
             "before launching")
     try:
-        sc.launch_vessel(directory, name, site_name, recover_site, list(crew), "")
+        # kRPC's own order is (craft_directory, name, launch_site, crew, recover, flag_url) — crew before
+        # recover (checked against krpc 0.8.0's docstring; the reverse silently sent a bool as the crew).
+        # An empty crew means "KSP's default crew" here, which kRPC spells None; [] would fly it empty.
+        sc.launch_vessel(directory, name, site_name, list(crew) or None, recover_site, "")
     except Exception as exc:  # noqa: BLE001 — KSP's pre-flight refusals arrive as RPC errors
         raise AstraError(f"KSP refused the launch: {exc}",
                          "pre-flight checks need a control source (crew or probe core), existing "

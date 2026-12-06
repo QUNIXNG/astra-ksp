@@ -75,12 +75,12 @@ def _clear_stop_marker() -> None:
 
 
 def _abortable(flight):
-    """Wrap a background flight so the shared stop file is out of the way on both ends.
+    """Wrap a flight so the shared stop file is out of the way on both ends.
 
     fly_abort reaches a flight that is already running by creating that file (engine.fly polls it every
     tick), so a file left by an earlier abort must not stop this flight, and this flight's own marker
-    must not stop the next one. Only background flights get this wrapper: a blocking call owns the
-    vessel for its whole duration, so there is no abort to serve and no marker of its own to clear.
+    must not stop the next one. Blocking calls get the wrapper too: they cannot be aborted halfway, but
+    they still have to survive a marker left by an earlier abort.
     """
     def run():
         _clear_stop_marker()
@@ -184,7 +184,7 @@ def fly_until(
                   trace_points=trace_points)
     if background:
         return jobs.start("fly_until", _abortable(lambda: fly(**kwargs)))
-    return fly(**kwargs)
+    return _abortable(lambda: fly(**kwargs))()
 
 
 @tool("fly")
@@ -242,7 +242,7 @@ def fly_burn(
                   remove_node=remove_node, max_axis_offset_deg=max_axis_offset_deg, plan=plan)
     if background:
         return jobs.start("fly_burn", _abortable(lambda: _burn.execute_node(**kwargs)))
-    return _burn.execute_node(**kwargs)
+    return _abortable(lambda: _burn.execute_node(**kwargs))()
 
 
 @tool("fly")
@@ -411,7 +411,7 @@ def fly_descent(
 
     if background:
         return jobs.start("fly_descent", _abortable(flight))
-    return flight()
+    return _abortable(flight)()
 
 
 def _collect_descent_report(report: dict, guide: DescentGuidance) -> dict:
@@ -421,6 +421,10 @@ def _collect_descent_report(report: dict, guide: DescentGuidance) -> dict:
         report["stage_dv_warning"] = guide.stage_dv_note
     if guide.watch_dbg:
         report["fuel_watch"] = guide.watch_dbg
+    if guide.handover_note:
+        report["handover_note"] = guide.handover_note
+    if guide.fuel_note:
+        report["fuel_watch_note"] = guide.fuel_note
     if guide.chute_assisted:
         report["chute_assisted"] = True
         report["chute_note"] = guide.chute_note

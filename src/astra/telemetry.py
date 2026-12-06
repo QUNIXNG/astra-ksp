@@ -87,26 +87,42 @@ def _apoapsis(ap: float, ecc: float) -> float:
     return ap
 
 
+OUTLIER_BOX_RATIO = 5.0  # a part box this many times bigger than the typical one is a bad reading
+
+
 def vessel_box(vessel: Any, frame: Any, limit_m: float = 500.0) -> tuple[list[float], list[float]] | None:
     """Axis-aligned box around the vessel in `frame`, built from the parts' own boxes.
 
-    kRPC's Vessel.bounding_box can come back as +-1e17 when one part reports a broken bound (the
-    stock Mk1 pod does), so parts whose box reaches beyond `limit_m` from the frame origin are
-    replaced by their position. None if nothing sane was found.
+    Two kRPC faults are filtered out. Vessel.bounding_box can come back as +-1e17 when one part
+    reports a broken bound (the stock Mk1 pod does), so parts whose box reaches beyond `limit_m`
+    from the frame origin are replaced by their position. And a single part can report a box far
+    bigger than the part is — liquidEngine2.v2 claims 20 m below its own position in the surface
+    frame — which put the lander's lowest point 20 m under its engine: the descent guidance then
+    thought it had landed at 20 m of altitude, cut the engine and dropped the craft (2026-12-06 hop
+    test, 6 parts lost). A box an order of magnitude bigger than the typical part box is replaced by
+    the part's own position, so it still counts as a point. None if nothing sane was found.
     """
-    lo, hi = [math.inf] * 3, [-math.inf] * 3
+    boxes: list[tuple[list[float], list[float], list[float]]] = []
     for part in vessel.parts.all:
         try:
             a, b = part.bounding_box(frame)
+            pos = part.position(frame)
             if max(abs(x) for x in (*a, *b)) > limit_m:
-                a = b = part.position(frame)
+                a = b = pos
         except Exception:  # noqa: BLE001 — a part may vanish mid-query
             continue
         if max(abs(x) for x in (*a, *b)) > limit_m:
             continue
-        lo = [min(u, x) for u, x in zip(lo, a)]
-        hi = [max(u, x) for u, x in zip(hi, b)]
-    return (lo, hi) if lo[0] <= hi[0] else None
+        boxes.append((list(a), list(b), list(pos)))
+    if not boxes:
+        return None
+    extents = sorted(math.dist(a, b) for a, b, _ in boxes)
+    typical = extents[len(extents) // 2]
+    limit = max(OUTLIER_BOX_RATIO * typical, 1.0)
+    kept = [(a, b) if math.dist(a, b) <= limit else (pos, pos) for a, b, pos in boxes]
+    lo = [min(a[i] for a, _ in kept) for i in range(3)]
+    hi = [max(b[i] for _, b in kept) for i in range(3)]
+    return (lo, hi)
 
 
 def _enum_name(x: Any) -> str:
