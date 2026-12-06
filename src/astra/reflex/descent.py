@@ -50,6 +50,8 @@ PREDICT_COARSE_AFTER_S = 180.0  # after this much burn time the predictor steps 
 ALIGN_FULL_DEG = 10.0  # until the vessel first points this close to the braking command, the brake...
 PRE_ALIGN_ZERO_DEG = 45.0  # ...fades from full at ALIGN_FULL_DEG to none at this pointing error
 WRONG_WAY_DEG = (90.0, 135.0)  # once aligned, only thrust aimed against the command fades (full, none)
+ZEV_T_TERMINAL_S = 3.0  # time-to-go of the terminal lateral position loop (a PD controller in disguise)
+DIVERT_REWORK_FRAC = 0.7  # a brake-phase ZEM/ZEV demand above this fraction of the budget reworks the brake
 STALL_MAX_S = 240.0  # stall abort ceiling when the time to impact is not the binding constraint
 STALL_MIN_S = 20.0  # stall budget floor far from the ground (only binds when half the fall exceeds it)
 SAS_Q_LIMIT_PA = 20000.0  # above this dynamic pressure SAS cannot out-turn the airflow: do not pretend
@@ -181,6 +183,55 @@ def sample_ground_track(surface_height, pos: vec.Vec, horiz: vec.Vec, distance_m
     return out
 
 
+def zem_zev_accel(r: vec.Vec, v: vec.Vec, r_d: vec.Vec, g: vec.Vec, T: float) -> vec.Vec:
+    """Thrust acceleration (m/s²) of the minimum-energy powered-descent feedback (ZEM/ZEV, the
+    E-guidance family) toward the target point `r_d` under constant gravity `g` (a vector). With the
+    plant r̈ = a_thrust + g, the linear-in-time thrust profile u(t) = u0 + u1·t that ends at rest on
+    the target starts at u0 = 6·ZEM/T² − 2·ZEV/T, with ZEM = r_d − (r + v·T + ½gT²) and ZEV =
+    −(v + g·T); in closed form u0 = 6(r_d − r)/T² − 4v/T − g, so as T grows the command decays toward
+    −g (hover) and |u0| decreases in T, which is what lets a time-to-go be bisected. Coriolis and
+    centrifugal terms of the rotating frame are ignored: over a landing-length divert they are small
+    fractions of g on Kerbin and are absorbed by the reserve."""
+    zem = vec.sub(vec.sub(vec.sub(r_d, r), vec.scale(v, T)), vec.scale(g, 0.5 * T * T))
+    zev = vec.scale(vec.add(v, vec.scale(g, T)), -1.0)
+    return vec.sub(vec.scale(zem, 6.0 / (T * T)), vec.scale(zev, 2.0 / T))
+
+
+def solve_tgo(r: vec.Vec, v: vec.Vec, r_d: vec.Vec, g: vec.Vec, a_lim: float, t_lo: float = 2.0,
+              t_hi: float | None = None) -> tuple[float, bool]:
+    """Smallest time-to-go whose ZEM/ZEV command stays within the thrust budget `a_lim` (m/s²), by
+    bisection on |u0(T)| (decreasing in T, tending to |g|). Returns (T, feasible): feasible False means
+    even the horizon bound still exceeds the budget, so the caller clamps the command instead of
+    pretending the target is reachable in one manoeuvre."""
+    if t_hi is None:
+        d = vec.norm(vec.sub(r_d, r))
+        t_hi = max(60.0, 4.0 * math.sqrt(max(d, 1.0) / max(a_lim - vec.norm(g), 0.05)))
+
+    def mag(T: float) -> float:
+        return vec.norm(zem_zev_accel(r, v, r_d, g, T))
+
+    if mag(t_lo) <= a_lim:
+        return t_lo, True
+    if mag(t_hi) > a_lim:
+        return t_hi, False
+    lo, hi = t_lo, t_hi
+    for _ in range(25):
+        mid = 0.5 * (lo + hi)
+        if mag(mid) <= a_lim:
+            hi = mid
+        else:
+            lo = mid
+    return hi, True
+
+
+def great_circle_m(lat1: float, lon1: float, lat2: float, lon2: float, radius_m: float) -> float:
+    """Surface distance (m) between two (lat, lon) points on a sphere of `radius_m`."""
+    la1, la2, dlon = math.radians(lat1), math.radians(lat2), math.radians(lon2 - lon1)
+    a = (math.sin(0.5 * (la2 - la1)) ** 2
+         + math.cos(la1) * math.cos(la2) * math.sin(0.5 * dlon) ** 2)
+    return 2.0 * radius_m * math.asin(min(1.0, math.sqrt(a)))
+
+
 def _unit_of(lat: float, lon: float) -> vec.Vec:
     la, lo = math.radians(lat), math.radians(lon)
     return (math.cos(la) * math.cos(lo), math.sin(la), math.cos(la) * math.sin(lo))
@@ -191,7 +242,8 @@ class DescentGuidance:
 
     def __init__(self, touchdown_mps: float, reserve: float, terminal_alt_m: float, terminal_rate: float,
                  max_tilt_deg: float, tilt_gain_deg_per_mps: float, sink_gain: float, legs_alt_m: float | None,
-                 drift_max_mps: float, chutes: bool = False):
+                 drift_max_mps: float, chutes: bool = False,
+                 target: tuple[float, float] | None = None, max_divert_m: float = 5000.0):
         if touchdown_mps <= 0 or terminal_alt_m <= 0 or drift_max_mps <= 0:
             raise AstraError("touchdown_mps, terminal_alt_m and touchdown_drift_mps must be positive")
         if not 0 <= reserve < 0.9:
@@ -242,6 +294,117 @@ class DescentGuidance:
         self._fuel_watch_at = float("-inf")  # last game time the fuel watch ran (rate-limited)
         self.watch_n = 0  # diagnostic: how many times the watch evaluated
         self.watch_dbg: dict | None = None  # diagnostic: last watch evaluation snapshot
+        # Targeted landing (2026-12): with a target (lat, lon), the height-first brake and the
+        # terminal phase steer their horizontal thrust by a ZEM/ZEV command toward the target point
+        # instead of only killing the drift; the vertical laws are untouched. max_divert_m bounds
+        # what the pre-check accepts.
+        if target is not None and max_divert_m <= 0:
+            raise AstraError("max_divert_m must be positive when a target is given")
+        self.target = target
+        self.max_divert = max_divert_m
+        self.target_note: str | None = None
+        self._target_pos: vec.Vec | None = None
+        self.target_tgo: float | None = None  # diagnostic: last time-to-go of the divert loop
+        # Minimum-throttle engines (2026-12): an engine with minThrust > 0 produces
+        # minThrust + throttle·(maxThrust−minThrust) when lit, so throttle 0.5 no longer means half
+        # thrust. a_min is the minimum-thrust acceleration at the current mass; 0 = fully throttleable.
+        self.a_min = 0.0
+        self.min_thrust_note: str | None = None
+
+    def _a_min_of(self, m: dict, a_max: float) -> float:
+        mt, mass = m.get("min_thrust"), m.get("mass")
+        if _f(mt) and _f(mass) and mass > 0 and a_max > 0:
+            return min(mt / mass, a_max)
+        return 0.0
+
+    def throttle_for(self, accel: float, a_max: float) -> float:
+        """Throttle that best delivers `accel` m/s² of thrust acceleration, honouring the engine's
+        minimum thrust: below a_min the engine simply runs at its floor (a throttle of 0 would cut it
+        off entirely), above it the requested acceleration is mapped through the real
+        minThrust + throttle·(maxThrust−minThrust) line instead of assuming thrust = throttle·max."""
+        if a_max <= 0 or accel <= 0:
+            return 0.0
+        a_min = self.a_min
+        if a_min >= a_max:
+            return 1.0  # cannot modulate (e.g. a solid booster): lit means full
+        if accel <= a_min:
+            return a_min / a_max
+        return max(0.0, min(1.0, (accel - a_min) / (a_max - a_min)))
+
+    def _target_position(self, ctx) -> vec.Vec | None:
+        """The target point in the body-fixed frame: unit(lat, lon) at the ground there. None when
+        there is no target, the body radius is unknown, or the terrain reading fails."""
+        if self.target is None or not math.isfinite(self.radius_m):
+            return None
+        if self._target_pos is None:
+            lat, lon = self.target
+            try:
+                ground = ctx.body.surface_height(lat, lon)
+            except Exception:  # noqa: BLE001 — no terrain reading: aim at the datum
+                ground = 0.0
+            self._target_pos = vec.scale(_unit_of(lat, lon), self.radius_m + ground)
+        return self._target_pos
+
+    def _target_distance(self, m: dict) -> float:
+        """Great-circle distance (m) from the vessel to the target (needs latitude/longitude in m)."""
+        if self.target is None:
+            return math.inf
+        return great_circle_m(m["latitude"], m["longitude"], self.target[0], self.target[1],
+                              self.radius_m if math.isfinite(self.radius_m) else 0.0)
+
+    @staticmethod
+    def _horiz_of(a: vec.Vec, up: vec.Vec) -> vec.Vec:
+        return vec.sub(a, vec.scale(up, vec.dot(a, up)))
+
+    def _target_horizontal(self, ctx, g: float, a_max: float) -> vec.Vec | None:
+        """Horizontal ZEM/ZEV command (a body-fixed vector) toward the target. None when there is no
+        target or nothing horizontal is asked for. Terrain along the divert is not checked here: an
+        arc extrapolated with a constant u0 was tried and false-fired in every regime (far out the
+        ZEM/ZEV profile lofts while the sink laws descend; near the ground the arc keeps sinking
+        where the hover arrests), disabling diverts that closed-loop flights flew safely. Terrain
+        protection stays where it already works: the brake's floor sampling follows the steered
+        velocity track, and the vertical laws always keep priority over the horizontal command."""
+        r_d = self._target_position(ctx)
+        if r_d is None:
+            return None
+        pos = ctx.stream("pos_brf", ctx.vessel.position, ctx.brf)
+        vel = ctx.stream("vel_brf", ctx.vessel.velocity, ctx.brf)
+        up = vec.unit(pos)
+        g_vec = vec.scale(up, -g)
+        T, feasible = solve_tgo(pos, vel, r_d, g_vec, (1.0 - self.reserve) * a_max)
+        self.target_tgo = round(T, 1)
+        u0 = zem_zev_accel(pos, vel, r_d, g_vec, T)
+        if not feasible and self.target_note is None:
+            self.target_note = (f"the target needs more thrust than {(1.0 - self.reserve) * a_max:.1f} m/s² "
+                                "allows; diverting as far as the budget reaches")
+        h = self._horiz_of(u0, up)
+        return h if vec.norm(h) > 1e-6 else None
+
+    def _check_target(self, ctx, m: dict, a_max: float, g_s: float) -> None:
+        """Pre-check a targeted descent: the target must be within max_divert_m, and the current
+        stage's Δv must plausibly cover the brake plus the divert (accelerate half the way, decelerate
+        the other half, and pay gravity while doing it)."""
+        dist = self._target_distance(m)
+        if dist > self.max_divert:
+            raise AstraError(
+                f"the target is {dist:.0f} m away, beyond max_divert_m ({self.max_divert:.0f} m)",
+                "pick a closer target, or raise max_divert_m if the stage can genuinely divert that far")
+        a_net = (1.0 - self.reserve) * a_max - g_s
+        if a_net <= 0.1 or m["vertical_speed"] >= 0:
+            return
+        T_div = 2.0 * math.sqrt(dist / a_net)  # accelerate half the way, decelerate the other half
+        dv_div = a_net * T_div + g_s * T_div
+        stage_dv = m.get("stage_dv")
+        if not (_f(stage_dv) and stage_dv > 0):
+            return
+        speed = math.hypot(m["vertical_speed"], m.get("horizontal_speed") or 0.0)
+        needed = speed + g_s * speed / a_net + dv_div
+        if stage_dv < needed:
+            why = (f"the current stage's remaining Δv ({stage_dv:.0f} m/s) cannot cover the brake plus "
+                   f"the {dist:.0f} m divert (~{needed:.0f} m/s)")
+            if not self._can_assist_with_chutes(ctx, why, m):
+                raise AstraError(why, "deorbit closer to the target, stage to a fuller tank, or use "
+                                      "fly_descent with chutes=True")
 
     @staticmethod
     def _now(m: dict) -> float:
@@ -433,6 +596,27 @@ class DescentGuidance:
                                      f"{self.height(m):.0f} m above the ground needs {needed:.1f} m/s² net, the "
                                      f"engines deliver {avail:.1f} m/s² net",
                                      "burn retrograde to kill speed first, or hand over from a higher altitude")
+        self.a_min = self._a_min_of(m, a_max)
+        if self.a_min > 0:
+            if self.a_min > g_s:
+                if not self._can_assist_with_chutes(ctx, f"the engines' minimum thrust ({self.a_min:.2f} m/s²) "
+                                                         f"exceeds surface gravity ({g_s:.2f} m/s²): the "
+                                                         "lander cannot hold height, let alone hover", m):
+                    raise AstraError(f"the engines' minimum thrust ({self.a_min:.2f} m/s²) exceeds surface "
+                                     f"gravity ({g_s:.2f} m/s²) — they cannot fly a powered landing",
+                                     "stage to throttleable engines, or land on parachutes")
+            elif self.a_min >= (1 - self.reserve) * a_max:
+                if not self._can_assist_with_chutes(ctx, f"the engines' minimum thrust ({self.a_min:.2f} m/s²) "
+                                                         f"leaves no usable throttle range below the "
+                                                         f"{(1 - self.reserve) * a_max:.2f} m/s² budget", m):
+                    raise AstraError(f"the engines' minimum thrust ({self.a_min:.2f} m/s²) fills the whole "
+                                     f"usable thrust budget ({(1 - self.reserve) * a_max:.2f} m/s²)",
+                                     "stage to throttleable engines, or lower the reserve")
+            elif self.a_min > 0.15 * a_max and self.min_thrust_note is None:
+                self.min_thrust_note = (f"minimum throttle {self.a_min / a_max:.0%}: below it the engines "
+                                        "cannot throttle, so gentle braking costs more fuel")
+        if self.target is not None:
+            self._check_target(ctx, m, a_max, self._surface_g(m))
         self._check_stage_dv(ctx, m, a_max, g_s)
         self._cap_v_term(m, a_max)
 
@@ -534,24 +718,33 @@ class DescentGuidance:
             h = min(h, m["altitude"] - self.floor + self.bottom)
         return h
 
+    def accel_of(self, thr: float, a_max: float) -> float:
+        """Thrust acceleration (m/s²) a commanded throttle produces: 0 when off, otherwise the real
+        minThrust + throttle·(maxThrust−minThrust) line at the current mass."""
+        if a_max <= 0 or thr <= 0.0:
+            return 0.0
+        a_min = min(self.a_min, a_max)
+        return a_min + max(0.0, min(1.0, thr)) * (a_max - a_min)
+
     def _brake_throttle(self, gate: float, speed: float, vs: float, hs: float, g: float, a_max: float,
                         radius: float) -> float | None:
         """Lowest throttle whose predicted retrograde stop still ends above the terminal gate; None if
-        even full thrust cannot hold it."""
+        even full thrust cannot hold it. The search runs in acceleration space (where the predictor
+        works) over [a_min, a_max], then maps back through the real throttle line."""
         budget = gate - self.h_term
 
         def holds(accel: float) -> bool:
             return stop_prediction(speed, vs, hs, g, accel, self.v_term, radius, budget + 1.0)[0] <= budget
         if not holds(a_max):
             return None
-        lo, hi = 0.0, a_max
+        lo, hi = min(self.a_min, a_max), a_max
         for _ in range(10):
             mid = 0.5 * (lo + hi)
             if holds(mid):
                 hi = mid
             else:
                 lo = mid
-        return max(0.0, min(1.0, hi / a_max))
+        return self.throttle_for(hi, a_max)
 
     def _frame(self, ctx: Ctx) -> tuple[vec.Vec, vec.Vec]:
         up = vec.unit(ctx.stream("pos_brf", ctx.vessel.position, ctx.brf))
@@ -581,15 +774,24 @@ class DescentGuidance:
                 vs_ref = -s
                 ff = min(a_max, max(0.0, -a_plan * vs / max(s, 0.1)))  # the profile's own deceleration
         a_v = max(0.0, min(a_max, g_eff + ff + self.k_sink * (vs_ref - vs)))
-        a_h = min(math.sqrt(max(0.0, a_max * a_max - a_v * a_v)), 2.0 * hs)
+        budget = math.sqrt(max(0.0, a_max * a_max - a_v * a_v))
+        a_h = min(budget, 2.0 * hs)
+        h_dir: vec.Vec | None = None  # None: straight against the drift (kill the horizontal speed)
+        if self.target is not None:
+            h_cmd = self._target_horizontal(ctx, g, a_max)
+            if h_cmd is not None:
+                a_h = min(budget, vec.norm(h_cmd))
+                if a_h > 1e-9:
+                    h_dir = vec.unit(h_cmd)
         self.stop_ahead_m = hs * hs / (2.0 * a_max)
         a = math.hypot(a_v, a_h)
         if a < 1e-6:
             return 0.0, up
         d = vec.scale(up, a_v)
-        if hs > 1e-3:
-            d = vec.add(d, vec.scale(horiz, -a_h / hs))
-        return min(1.0, a / a_max), vec.unit(d)
+        if a_h > 1e-9:
+            hd = h_dir if h_dir is not None else vec.scale(horiz, -1.0 / max(hs, 1e-9))
+            d = vec.add(d, vec.scale(hd, a_h / vec.norm(hd)))
+        return self.throttle_for(a, a_max), vec.unit(d)
 
     def step(self, ctx: Ctx, m: dict) -> tuple[float, vec.Vec | None]:
         """Return (throttle, desired direction in the body frame or None for surface-retrograde)."""
@@ -598,6 +800,7 @@ class DescentGuidance:
         speed, vs, hs = m["surface_speed"], m["vertical_speed"], m["horizontal_speed"]
         g = m["local_g"]
         a_max = m["available_thrust"] / m["mass"] if m["mass"] else 0.0
+        self.a_min = self._a_min_of(m, a_max)  # mass drops as the descent burns: keep it current
         a_use = (1.0 - self.reserve) * a_max
         if a_max > 0:
             self._measure_floor(ctx, a_use, now)
@@ -611,6 +814,11 @@ class DescentGuidance:
                 (h < 0.3 and abs(vs) < min(0.3, 0.5 * self.vt) and hs < 0.6 and self._hover_at is None):
             if self.touchdown is None:
                 self.touchdown = {"vertical_mps": vs, "horizontal_mps": hs, "height_m": h}
+                if self.target is not None:
+                    try:
+                        self.touchdown["target_offset_m"] = round(self._target_distance(m), 1)
+                    except Exception:  # noqa: BLE001 — no position reading: skip the offset
+                        pass
                 self.touchdown_at = now
             self.phase = "down"
             return 0.0, None
@@ -646,10 +854,32 @@ class DescentGuidance:
                 self.height_first = False  # the reserve retrograde burn holds the gate again
             if not self.height_first:
                 thr = self._brake_throttle(gate, speed, vs, hs, g, a_max, radius)
+                if thr is not None and self.target is not None:
+                    # Targeted descent: surface-retrograde braking can only stop long, never short, so
+                    # a target that lies before the natural touchdown needs the lateral authority of
+                    # the height-first brake (it holds a sink the engine can stop and spends the rest
+                    # of the thrust on the ZEM/ZEV command). A target ahead of it needs no such
+                    # rework — the plain retrograde burn plus the throttle boost below reaches it.
+                    h_cmd = self._target_horizontal(ctx, g, a_max)
+                    _, horiz_b = self._frame(ctx)
+                    if h_cmd is not None and vec.dot(h_cmd, horiz_b) < 0.0 \
+                            and vec.norm(h_cmd) > DIVERT_REWORK_FRAC * (1.0 - self.reserve) * a_max:
+                        self.height_first = True
+                        thr = None
                 if thr is not None:
+                    if self.target is not None:
+                        # The gate-holding throttle is a lower bound, not a ceiling: braking harder
+                        # stops sooner and higher, which still holds the gate. Raise it when the
+                        # ZEM/ZEV command asks for more braking than the gate minimum delivers.
+                        h_cmd = self._target_horizontal(ctx, g, a_max)
+                        _, horiz_b = self._frame(ctx)
+                        if h_cmd is not None and vec.dot(h_cmd, horiz_b) < 0.0:
+                            hn = vec.norm(h_cmd)
+                            if hn > self.accel_of(thr, a_max):
+                                thr = max(thr, self.throttle_for(hn, a_max))
                     # look ahead as far as the burn actually commanded reaches (a lower throttle stops later)
-                    self.stop_ahead_m = max(ground, stop_prediction(speed, vs, hs, g, thr * a_max, self.v_term,
-                                                                    radius, budget + 1.0)[1])
+                    self.stop_ahead_m = max(ground, stop_prediction(speed, vs, hs, g, self.accel_of(thr, a_max),
+                                                                    self.v_term, radius, budget + 1.0)[1])
                     return thr, None
                 self.height_first = True
             return self._height_first(ctx, m, g, a_max, gate, h, radius)
@@ -672,7 +902,11 @@ class DescentGuidance:
                 self.terr_rate += min(1.0, dt / 0.5) * ((terr - self._terr[0]) / dt - self.terr_rate)
             self._terr = (terr, now)
         vs_rel = vs - self.terr_rate  # rate of change of the height above the ground below
-        tilt = min(self.max_tilt, self.k_tilt * drift)
+        # Drift-tilt normally: small drift needs no tilt, and hovering with a needless tilt wastes the
+        # vertical thrust. With a target the residual *position* error is what the tilt is for, so the
+        # budget is the full max_tilt regardless of how still the lander already is (a lander hovering
+        # dead-still 200 m short of its target still has to cover those metres).
+        tilt = self.max_tilt if self.target is not None else min(self.max_tilt, self.k_tilt * drift)
         hover = h < self.hover_h and drift > self.drift_max
         if hover and self._hover_at is not None:
             self.hovered_s += min(1.0, now - self._hover_at)
@@ -692,11 +926,27 @@ class DescentGuidance:
         elif a_v > 0:
             tilt = min(tilt, math.degrees(math.acos(a_v / a_max)))
         direction = up
-        if drift > 1e-3 and tilt > 0:
+        h_cmd = self._target_horizontal(ctx, g, a_max) if self.target is not None else None
+        if h_cmd is not None and a_v > 1e-6:
+            # Deliver the horizontal ZEM/ZEV command while keeping the vertical thrust: tilt is
+            # atan2(|h|, a_v), bounded by the (already vertical-first-capped) tilt budget; the
+            # position loop's velocity-damping term handles the drift, so no tilt_gain here.
+            hn = vec.norm(h_cmd)
+            if hn > 1e-9:
+                hn = min(hn, math.tan(math.radians(tilt)) * a_v)
+                h_cmd = vec.scale(h_cmd, hn / vec.norm(h_cmd))
+                direction = vec.unit(vec.add(vec.scale(up, a_v), h_cmd))
+        elif drift > 1e-3 and tilt > 0:
             r = math.radians(tilt)
             direction = vec.add(vec.scale(up, math.cos(r)), vec.scale(vec.unit(horiz), -math.sin(r)))
-        thr = a_v / (a_max * math.cos(math.radians(tilt)))
-        return max(0.0, min(1.0, thr)), direction
+        thr = self.throttle_for(a_v / max(math.cos(math.radians(atan_tilt(direction, up))), 0.2), a_max)
+        return thr, direction
+
+
+def atan_tilt(direction: vec.Vec, up: vec.Vec) -> float:
+    """Angle (deg) between a commanded thrust direction and local up."""
+    c = max(-1.0, min(1.0, vec.dot(vec.unit(direction), up)))
+    return math.degrees(math.acos(c))
 
 
 def pointing_gate(err_deg: float, aligned: bool) -> float:

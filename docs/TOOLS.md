@@ -840,6 +840,12 @@ Terminal (below the gate and slow): sink proportional to the height above the gr
 tilting against drift; a few metres up it hovers until the drift is below touchdown_drift_mps, then
 sets down upright. If the ground falls away it goes back to coasting and braking.
 
+Targeted landing (target_lat_deg + target_lon_deg): the brake and terminal phases steer toward the
+target with a minimum-energy ZEM/ZEV feedback (Coriolis/centrifugal of the rotating frame ignored,
+absorbed by the reserve), feasibility-checked against the sampled terrain along the divert path —
+a divert that keeps running into terrain is cut back and then disabled (target_note explains). The
+touchdown report gains target_offset_m (surface distance to the target at contact).
+
 After contact the engine is cut and the reflex runs 4 more game seconds, then leaves the autopilot
 off and SAS on (holding the settled attitude). It also stops on interlocks (part loss, flameout)
 and max_game_s. The result adds phase_at_end, touchdown (speeds and height at contact), and, when
@@ -861,6 +867,9 @@ modeled (it only helps). For parachute landings use fly_until instead.
 | `max_real_s` | no | Real-time (wall-clock) safety bound for the whole descent in seconds: the reflex stops even if the game-time bound has not run out (meaningful under physics warp or a slow host). Null keeps the internal default max(600, 1.5 x max_game_s). The value actually applied is returned as max_real_s_applied in the report. |
 | `debug` | no | Record the per-tick attitude/throttle debug log (t, phase, pointing error, gate, throttle) in the result's debug field — up to 600 rows for diagnosing a landing that went wrong. Off by default: it is pure ballast on a flight you expect to succeed. |
 | `chutes` | no | Parachute-assisted landing: when the pre-check finds the engines cannot make the descent (no thrust, thrust below surface gravity, sink beyond braking capability, or the current stage's Δv short of the brake), deploy every parachute instead of refusing, and fly the descent law anyway — drag brakes, the engines only cushion the terminal phase. Without this the refusal raises as before. The result gains chute_assisted/chute_note when a deployment happened. This is an assist attempt, not a guarantee: with zero thrust there is no terminal engine cushion (drag only), and if no canopy is confirmed the refusal still raises. Verify the craft actually carries parachutes before relying on this. |
+| `target_lat_deg` | no | Latitude of the landing target (degrees). Give together with target_lon_deg to fly a targeted landing: the height-first brake and the terminal phase steer their horizontal thrust by a minimum-energy (ZEM/ZEV) command toward the target instead of only killing drift. Leave both null for the default behaviour (land on the current trajectory). Ignored beyond max_divert_m. |
+| `target_lon_deg` | no | Longitude of the landing target (degrees). Give together with target_lat_deg; see its description. |
+| `max_divert_m` | no | Largest horizontal distance the pre-check accepts between the vessel and the target at hand-over (m). A farther target is refused: diverting beyond what the stage can cover ends in an empty tank, not at the target. The Δv estimate includes braking, the accelerate-and-decelerate divert itself, and gravity losses over the divert time. Mind the hand-over geometry: handed over from 14 km at 565 m/s the lander already travels ~100 km over the ground before touching down, so a target in that landing zone needs a much larger allowance than a near-ground hand-over does. |
 | `background` | no | Start the flight as a background job and return {job_id, state} at once instead of blocking until it ends. The MCP client cuts a tool call off at ~60 s, but a real flight runs for minutes: with this, poll fly_poll(job_id) until state=done and the report field carries the same result the blocking call would have returned. One flight at a time; a second background start is refused while one runs. |
 
 ## autopilot

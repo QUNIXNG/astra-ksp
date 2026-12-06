@@ -70,6 +70,7 @@ class Lander:
     isp_s: float = 345.0
     bottom_m: float = -3.0  # lowest point below the centre of mass when upright
     propellant_kg: float = 4000.0
+    min_thrust_n: float = 0.0  # minimum thrust while lit (throttle 0 = off): 0 = fully throttleable
     slew_dps: float | None = None  # attitude turn rate limit (deg/s); None: the pointing follows the autopilot
     chute_drag_n: float = 0.0  # airless bodies: combined drag per m/s of speed once the chutes are out (N per m/s)
     chute_semi_cd_a_m2: float = 0.0  # atmospheres: combined Cd*A of the canopies while semi-deployed (small)
@@ -229,6 +230,8 @@ class Sim:
                 "vertical_speed": vs, "horizontal_speed": hs, "surface_speed": math.hypot(*self.vel),
                 "local_g": self.body.mu / r ** 2, "mass": self.mass,
                 "available_thrust": self.lander.thrust_n if self.propellant > 0 else 0.0,
+                "min_thrust": self.lander.min_thrust_n if self.propellant > 0 else 0.0,
+                "latitude": 0.0, "longitude": self.lon(),
                 "situation": self.situation, "periapsis_altitude": -1.0, "ut": self.t}
         # same rough stage Δv the telemetry probe reports (current stage = the lander's tank)
         prop, isp, mass = self.propellant, self.lander.isp_s, self.mass
@@ -272,7 +275,13 @@ class Sim:
         return self.lander.chute_drag_n * speed if self.chutes_deployed else 0.0
 
     def _advance(self, thr: float, dt: float) -> None:
-        thrust = max(0.0, min(1.0, thr)) * (self.lander.thrust_n if self.propellant > 0 else 0.0)
+        if self.propellant > 0:
+            frac = max(0.0, min(1.0, thr))
+            # throttle 0 cuts the engine; a lit engine with a minimum thrust runs at its floor
+            thrust = 0.0 if frac <= 0.0 else (
+                self.lander.min_thrust_n + frac * (self.lander.thrust_n - self.lander.min_thrust_n))
+        else:
+            thrust = 0.0
         r = math.hypot(*self.pos)
         speed = math.hypot(*self.vel)
         drag = self._drag(speed, r - self.body.radius_m) if speed > 0.01 else 0.0
@@ -374,10 +383,12 @@ class Sim:
 def guidance(**overrides) -> DescentGuidance:
     """The guidance with the parameters the Mun showcase flights used, overridable."""
     args = dict(touchdown_mps=1.5, reserve=0.2, terminal_alt_m=150.0, terminal_rate=0.15, max_tilt_deg=30.0,
-                tilt_gain_deg_per_mps=10.0, sink_gain=0.8, legs_alt_m=None, drift_max_mps=0.5, chutes=False)
+                tilt_gain_deg_per_mps=10.0, sink_gain=0.8, legs_alt_m=None, drift_max_mps=0.5, chutes=False,
+                target=None, max_divert_m=5000.0)
     args.update(overrides)
     reserve = args.pop("reserve")
     return DescentGuidance(args.pop("touchdown_mps"), reserve, args.pop("terminal_alt_m"), args.pop("terminal_rate"),
                            args.pop("max_tilt_deg"), args.pop("tilt_gain_deg_per_mps"), args.pop("sink_gain"),
                            args.pop("legs_alt_m"), drift_max_mps=args.pop("drift_max_mps"),
-                           chutes=args.pop("chutes"))
+                           chutes=args.pop("chutes"), target=args.pop("target"),
+                           max_divert_m=args.pop("max_divert_m"))

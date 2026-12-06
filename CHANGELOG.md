@@ -4,6 +4,34 @@ Newest first. Each release groups its entries under **Added**, **Breaking change
 **Fixed and improved** — scan the second one before upgrading, since it lists what an existing
 setup or a written prompt would have to change.
 
+## 2.11.0 — 2026-12-06
+
+Two things borrowed from the guidance work in other kRPC projects: a landing target for `fly_descent`
+and a real thrust line for engines that cannot throttle to zero. Python-only release — the bridge keeps
+2.3.0, nothing to rebuild. Both features are offline-verified only — no real flight yet.
+
+### Added
+
+- **定点着陆（P1）。** `fly_descent` 新增 `target_lat_deg` / `target_lon_deg`（成对给）与
+  `max_divert_m`（默认 50 km）：刹车段与末段不再只消横向漂移，而是用最小能量 ZEM/ZEV 反馈
+  （a = 6·ZEM/T² − 2·ZEV/T，T 二分到推力预算内）把横向推力指向落点；报告新增 `target_note`、
+  `target_tgo_s`，触地记录新增 `target_offset_m`（触地时离目标的地表距离）。不给目标时行为与
+  以前逐项一致（回归测试锁定推力消耗与降落剖面）。交接时会先算可达性：横向距离超过
+  `max_divert_m`、或所需 Δv（减速 + 横移加减速 + 横移期重力损失）超过当前级 Δv 就直接拒绝，
+  不会飞出去才发现没油。旋转坐标系失效（科氏力/离心）忽略不计，靠 reserve 吸收，已写进
+  docstring。
+- **推力下限（P3）。** 遥测新增 `min_thrust`（从部件 cfg 的 `minThrust` 读，kRPC 没有这个
+  属性；固体助推按 `throttle_locked` 计全额推力）；下降制导不再假设推力与油门成正比：二分
+  改在加速度空间 [a_min, a_max] 内解，再用 `throttle_for` 反解回油门，末段两处 `thr = a/a_max`
+  同样改走这条线。最小推力高于本地重力的组合会在起飞前拒绝（悬不住），占推力带 15 % 以上
+  时报告里给 `throttle_note` 提示。`min_thrust` 为 0 时公式退化成原来的线性律。
+
+### Known limits
+
+- 定点着陆没做路径地形外推：沿 divert 弧线做常数推力采样在两种 regime（高空交接/贴地交接）
+  都会假阳，所以地形保护仍交给刹车段原有的地形扫描 + 触地记录里的落脚高度。
+- `min_thrust` 只从 cfg 解析，`.craft` 里改写过的引擎或第三方 mod 引擎可能读不到（读不到按 0）。
+
 ## 2.10.1 — 2026-12-05
 
 Real-flight fixes for the 2.10.0 background-fly acceptance missions. Python-only release — the

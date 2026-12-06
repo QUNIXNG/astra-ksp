@@ -17,6 +17,7 @@ from dataclasses import dataclass
 from typing import Any, Callable
 
 from astra.ksp import KSP, ksp
+from astra.craft.catalog import get_catalog
 
 G0 = 9.80665
 PROPELLANTS = ("LiquidFuel", "Oxidizer", "SolidFuel", "MonoPropellant", "XenonGas")
@@ -56,6 +57,7 @@ METRICS: dict[str, tuple[str, str]] = {
     "mass": ("kg", "total vessel mass"),
     "thrust": ("N", "current total thrust"),
     "available_thrust": ("N", "thrust at full throttle with the active engines here"),
+    "min_thrust": ("N", "combined minimum thrust of the active engines while throttled (their floor when lit; 0 = fully throttleable)"),
     "isp": ("s", "combined specific impulse of the active engines here"),
     "twr": ("", "current thrust-to-weight in local gravity"),
     "max_twr": ("", "full-throttle thrust-to-weight in local gravity"),
@@ -278,8 +280,30 @@ class Probe:
         prop = self._slow("stage_prop", 1.0, lambda: self.stage_propellant_kg(v, int(m["stage"]), self.density))
         m["stage_propellant"] = prop
         m["stage_dv"] = self._rough_dv(m["isp"], m["mass"], prop)
+        m["min_thrust"] = self._slow("min_thrust", 1.0, lambda: self.min_thrust_n(v), 0.0)
         m["max_temp_fraction"] = self._slow("temp", 1.0, self.max_temp_fraction) if include_temp else _NAN
         return m
+
+    def min_thrust_n(self, v) -> float:
+        """Combined minimum thrust (N) of the active engines while throttled. kRPC does not expose
+        Engine.minThrust, so the value comes from the part catalog (parsed from the GameData cfgs);
+        solid boosters (throttle-locked) contribute their full available thrust, since they burn at
+        full power whenever lit. Anything unreadable counts as 0 (fully throttleable)."""
+        try:
+            cat = get_catalog()
+            total = 0.0
+            for e in self.engines():
+                if e.get("solid"):
+                    total += max(0.0, e.get("available_thrust") or 0.0)
+                    continue
+                part = cat.resolve(e.get("part") or "")
+                mins = [eng.min_thrust_kn for eng in (part.engines if part else [])
+                        if eng.min_thrust_kn is not None]
+                if mins:
+                    total += min(max(mins) * 1000.0, max(0.0, e.get("available_thrust") or 0.0))
+            return total
+        except Exception:  # noqa: BLE001 — no catalog: assume the engines throttle to zero
+            return 0.0
 
     # -- slow helpers ---------------------------------------------------------------------------
 
@@ -474,7 +498,8 @@ def snapshot(detail: str = "brief") -> dict[str, Any]:
         "aero": {"dynamic_pressure_pa": m["dynamic_pressure"], "mach": m["mach"],
                  "density_kgpm3": m["atmosphere_density"]},
         "propulsion": {"mass_t": m["mass"] / 1000.0, "thrust_kn": m["thrust"] / 1000.0,
-                       "available_thrust_kn": m["available_thrust"] / 1000.0, "isp_s": m["isp"],
+                       "available_thrust_kn": m["available_thrust"] / 1000.0,
+                       "min_thrust_kn": m.get("min_thrust", 0.0) / 1000.0, "isp_s": m["isp"],
                        "twr": m["twr"], "max_twr": m["max_twr"], "local_g": m["local_g"],
                        "throttle": m["throttle"], "stage": m["stage"],
                        "stage_propellant_t": m["stage_propellant"] / 1000.0 if m["stage_propellant"] == m["stage_propellant"] else None,

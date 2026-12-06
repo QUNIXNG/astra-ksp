@@ -274,6 +274,20 @@ def fly_descent(
         "chute_assisted/chute_note when a deployment happened. This is an assist attempt, not a guarantee: "
         "with zero thrust there is no terminal engine cushion (drag only), and if no canopy is confirmed the "
         "refusal still raises. Verify the craft actually carries parachutes before relying on this."))] = False,
+    target_lat_deg: Annotated[float | None, Field(description=(
+        "Latitude of the landing target (degrees). Give together with target_lon_deg to fly a targeted "
+        "landing: the height-first brake and the terminal phase steer their horizontal thrust by a "
+        "minimum-energy (ZEM/ZEV) command toward the target instead of only killing drift. Leave both "
+        "null for the default behaviour (land on the current trajectory). Ignored beyond max_divert_m."))] = None,
+    target_lon_deg: Annotated[float | None, Field(description=(
+        "Longitude of the landing target (degrees). Give together with target_lat_deg; see its description."))] = None,
+    max_divert_m: Annotated[float, Field(description=(
+        "Largest horizontal distance the pre-check accepts between the vessel and the target at hand-over (m). "
+        "A farther target is refused: diverting beyond what the stage can cover ends in an empty tank, not at "
+        "the target. The Δv estimate includes braking, the accelerate-and-decelerate divert itself, and gravity "
+        "losses over the divert time. Mind the hand-over geometry: handed over from 14 km at 565 m/s the "
+        "lander already travels ~100 km over the ground before touching down, so a target in that landing "
+        "zone needs a much larger allowance than a near-ground hand-over does."), gt=0)] = 50000.0,
     background: Annotated[bool, BACKGROUND] = False,
 ) -> dict:
     """Fly a powered landing from a descending trajectory to touchdown.
@@ -298,15 +312,26 @@ def fly_descent(
     tilting against drift; a few metres up it hovers until the drift is below touchdown_drift_mps, then
     sets down upright. If the ground falls away it goes back to coasting and braking.
 
+    Targeted landing (target_lat_deg + target_lon_deg): the brake and terminal phases steer toward the
+    target with a minimum-energy ZEM/ZEV feedback (Coriolis/centrifugal of the rotating frame ignored,
+    absorbed by the reserve), feasibility-checked against the sampled terrain along the divert path —
+    a divert that keeps running into terrain is cut back and then disabled (target_note explains). The
+    touchdown report gains target_offset_m (surface distance to the target at contact).
+
     After contact the engine is cut and the reflex runs 4 more game seconds, then leaves the autopilot
     off and SAS on (holding the settled attitude). It also stops on interlocks (part loss, flameout)
     and max_game_s. The result adds phase_at_end, touchdown (speeds and height at contact), and, when
     they happened, hover_to_cancel_drift_s and brake_held_for_pointing_s. Atmospheric drag is not
     modeled (it only helps). For parachute landings use fly_until instead.
     """
+    target = None
+    if target_lat_deg is not None or target_lon_deg is not None:
+        if target_lat_deg is None or target_lon_deg is None:
+            raise AstraError("target_lat_deg and target_lon_deg must be given together (or both left null)")
+        target = (target_lat_deg, target_lon_deg)
     guide = DescentGuidance(touchdown_mps, throttle_reserve, terminal_alt_m, terminal_rate, max_tilt_deg,
                             tilt_gain_deg_per_mps, sink_gain, legs_alt_m, drift_max_mps=touchdown_drift_mps,
-                            chutes=chutes)
+                            chutes=chutes, target=target, max_divert_m=max_divert_m)
     tlaw = DescentThrottle(guide, debug=debug)
 
     real_cap = max_real_s if max_real_s is not None else max(600.0, max_game_s * 1.5)
@@ -336,6 +361,12 @@ def _collect_descent_report(report: dict, guide: DescentGuidance) -> dict:
     if guide.chute_assisted:
         report["chute_assisted"] = True
         report["chute_note"] = guide.chute_note
+    if guide.target_note:
+        report["target_note"] = guide.target_note
+    if guide.target_tgo is not None:
+        report["target_tgo_s"] = guide.target_tgo
+    if guide.min_thrust_note:
+        report["throttle_note"] = guide.min_thrust_note
     if guide.hovered_s:
         report["hover_to_cancel_drift_s"] = round(guide.hovered_s, 1)
     if guide.brake_held_s >= 0.05:

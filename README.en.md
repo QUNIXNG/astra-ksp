@@ -39,7 +39,10 @@ altitudes, burn times, staging, landing sites and margins one decision at a time
 - **Land.** `fly_descent` predicts a suicide burn by numerical integration, samples the terrain
   ahead (evenly spaced, a mandatory midpoint in every gap, then a bounded bisection of the stretches
   that drop or already sit high), cancels horizontal drift, hovers, and leaves SAS holding the
-  settled lander.
+  settled lander. Pass `target_lat_deg` + `target_lon_deg` and it becomes a targeted landing: the
+  brake and the terminal phase aim their horizontal thrust at the target through a minimum-energy
+  (ZEM/ZEV) feedback, and the report says how many metres off it touched down. Leave them out and
+  nothing changes — the lander settles on its current ground track.
 - **Explore.** Control rosters and seats, EVA, jetpack hops, walking, flags and return to the
   capsule through a Harmony patch on the stock EVA controls.
 - **Verify and record.** Burns report the Δv actually applied; launches report who is aboard;
